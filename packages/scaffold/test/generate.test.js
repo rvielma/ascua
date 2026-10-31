@@ -1,6 +1,11 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
 import { describe, expect, it } from "vitest";
 
-import { analizar, consultasSql, nombres, piscina, recurso, rutas, ScaffoldError, singular } from "../generate.js";
+import { analizar, ayudaRejilla, consultasSql, nombres, piscina, recurso, rejilla, rutas, ScaffoldError, singular } from "../generate.js";
 
 const col = (name, sqlType, kind, extra = {}) => ({
   name,
@@ -126,5 +131,50 @@ describe("pool", () => {
     expect(pg).toContain('import pg from "pg";');
     expect(pg).toContain("ready ??= migrate(pool)");
     expect(piscina({ mysql: true, migrate: false, db: "./db.js" })).not.toContain("migrate");
+  });
+});
+
+describe("grilla", () => {
+  const a = analizar(products, { mysql: false });
+  const g = rejilla(products, a, nombres(products), {
+    db: "../../db.js",
+    pool: "../../pool.js",
+    resource: "../../resources/products.js",
+    grid: "../../resources/grid.js",
+    base: "/products",
+    enums: new Set(["category"]),
+  });
+
+  it("valida cada fila cambiada y guarda todo en una transacción", () => {
+    expect(g).toContain('const COLUMNS = ["sku", "description", "price", "active", "category"] as const;');
+    expect(g).toContain("const result = await validate(ProductForm, row.values);");
+    expect(g).toContain("await transaction(await db(), async (tx) => {");
+    expect(g).toContain("await updateProduct(tx, { ...productParams(row.data), id: key(row.key) });");
+    expect(g).toContain("return fail(409, { errors: { [current]: taken.data.errors }, values } satisfies Failed);");
+    expect(g).toContain('<select name=${`c${r.index}.category`}><For each=${() => categoryValues}');
+  });
+
+  it("readGrid: solo las filas cambiadas, y una casilla desmarcada no llega", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ascua-scaffold-"));
+    const archivo = join(dir, "grid.ts");
+    writeFileSync(archivo, ayudaRejilla());
+    const { readGrid } = await import(pathToFileURL(archivo).href);
+    const fd = new FormData();
+    fd.set("k0", "1");
+    fd.set("w0", JSON.stringify({ name: "Saw", active: "on" }));
+    fd.set("c0.name", "Saw");
+    fd.set("k1", "2");
+    fd.set("w1", JSON.stringify({ name: "Book", active: "" }));
+    fd.set("c1.name", "Book");
+    fd.set("k2", "3");
+    fd.set("w2", JSON.stringify({ name: "Rake", active: "" }));
+    fd.set("c2.name", "Rake XL");
+    const { rows, changed } = readGrid(fd, ["name", "active"]);
+    expect(rows.map((r) => r.key)).toEqual(["1", "2", "3"]);
+    // La 1 desmarcó la casilla; la 2 no cambió; la 3 cambió el nombre.
+    expect(changed).toEqual([
+      { key: "1", values: { name: "Saw" } },
+      { key: "3", values: { name: "Rake XL" } },
+    ]);
   });
 });

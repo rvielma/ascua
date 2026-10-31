@@ -37,6 +37,8 @@ src/resources/products.ts       el esquema del formulario, sus campos y las conv
 src/routes/products/index.ts    /products, de 50 en 50
 src/routes/products/new.ts      /products/new
 src/routes/products/[id].ts     /products/:id, editar y borrar (?/delete)
+src/routes/products/grid.ts     /products/grid, todas las filas editables a la vez
+src/resources/grid.ts           leer lo que manda una grilla (uno para todo el sitio)
 src/pool.ts                     el pool, con las migraciones aplicadas una vez (si no existe)
 ```
 
@@ -65,6 +67,21 @@ obligatoria y no tiene `DEFAULT`, el comando lo dice y no genera nada.
 
 Lo generado es tuyo: no se vuelve a generar. Con `--force` se reescribe
 encima.
+
+## La grilla
+
+`/products/grid` es la página entera editable, como una DataWindow de
+PowerBuilder: una fila por registro y una celda por campo, de 50 en 50. Es
+un `<form>` de HTML, así que también funciona sin JavaScript.
+
+- Cada fila lleva los valores con que se mostró: al guardar, solo se
+  escriben las filas que cambiaron.
+- Cada fila cambiada se valida con el mismo esquema del formulario
+  (`ProductForm`) y se guardan todas en una sola transacción
+  (`transaction()` de brasa): si una falla, no se escribe ninguna, y el
+  error aparece en su celda.
+- Un `UNIQUE` repetido vuelve con un 409 y el error bajo la celda de esa
+  fila.
 
 ## Requisitos
 

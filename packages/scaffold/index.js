@@ -16,7 +16,7 @@ import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { analizar, consultasSql, nombres, piscina, recurso, rutas, ScaffoldError, t } from "./generate.js";
+import { analizar, ayudaRejilla, consultasSql, nombres, piscina, recurso, rejilla, rutas, ScaffoldError, t } from "./generate.js";
 
 const AYUDA = t(
   `Uso: ascua-scaffold <tabla> [opciones]
@@ -27,6 +27,8 @@ Genera, a partir de una tabla de las migraciones de brasa:
   src/routes/<tabla>/index.ts     la lista, paginada
   src/routes/<tabla>/new.ts       el alta
   src/routes/<tabla>/[id].ts      la edición y la baja
+  src/routes/<tabla>/grid.ts      todas las filas editables a la vez
+  src/resources/grid.ts           leer lo que manda una grilla, si no existe
   src/pool.ts                     el pool de la base, si no existe
 
 Opciones:
@@ -41,6 +43,8 @@ Generates, from a table in the brasa migrations:
   src/routes/<table>/index.ts     the list, paginated
   src/routes/<table>/new.ts       creating
   src/routes/<table>/[id].ts      editing and deleting
+  src/routes/<table>/grid.ts      every row editable at once
+  src/resources/grid.ts           reading what a grid sends, if missing
   src/pool.ts                     the database pool, if missing
 
 Options:
@@ -153,6 +157,9 @@ export async function main(argv = process.argv.slice(2)) {
   }
 
   const carpeta = tabla.name.replace(/_/g, "-").toLowerCase();
+  if (carpeta === "grid") {
+    throw new ScaffoldError(t("una tabla `grid` chocaría con src/resources/grid.ts, que comparten las grillas", "a `grid` table would clash with src/resources/grid.ts, which the grids share"));
+  }
   // Los enums de Postgres tienen su `<x>Values` en el módulo; los de MySQL
   // (`ENUM('a','b')` en la columna), no: sus valores van escritos.
   const enums = new Set(mysql ? [] : tabla.columns.filter((c) => c.kind === "enum").map((c) => c.sqlType));
@@ -163,9 +170,11 @@ export async function main(argv = process.argv.slice(2)) {
     index: join(raiz, "src", "routes", carpeta, "index.ts"),
     nuevo: join(raiz, "src", "routes", carpeta, "new.ts"),
     editar: join(raiz, "src", "routes", carpeta, "[id].ts"),
+    rejilla: join(raiz, "src", "routes", carpeta, "grid.ts"),
     pool: join(raiz, "src", "pool.ts"),
+    ayuda: join(raiz, "src", "resources", "grid.ts"),
   };
-  const existentes = Object.entries(archivos).filter(([k, f]) => k !== "pool" && existsSync(f));
+  const existentes = Object.entries(archivos).filter(([k, f]) => k !== "pool" && k !== "ayuda" && existsSync(f));
   if (existentes.length && !args.force) {
     throw new ScaffoldError(
       t(`ya existen: ${existentes.map(([, f]) => relative(raiz, f)).join(", ")}. Usa --force para reescribirlos`, `already exist: ${existentes.map(([, f]) => relative(raiz, f)).join(", ")}. Use --force to overwrite them`),
@@ -184,12 +193,24 @@ export async function main(argv = process.argv.slice(2)) {
     index: r.index,
     nuevo: r.nuevo,
     editar: r.editar,
+    rejilla: rejilla(tabla, a, n, {
+      db: importar(archivos.rejilla, out),
+      pool: importar(archivos.rejilla, archivos.pool),
+      resource: importar(archivos.rejilla, archivos.recurso),
+      grid: importar(archivos.rejilla, archivos.ayuda),
+      base: `/${carpeta}`,
+      enums,
+    }),
   };
   const escritos = [];
   for (const [k, contenido] of Object.entries(contenidos)) {
     mkdirSync(dirname(archivos[k]), { recursive: true });
     writeFileSync(archivos[k], contenido);
     escritos.push(archivos[k]);
+  }
+  if (!existsSync(archivos.ayuda)) {
+    writeFileSync(archivos.ayuda, ayudaRejilla());
+    escritos.push(archivos.ayuda);
   }
   if (!existsSync(archivos.pool)) {
     writeFileSync(archivos.pool, piscina({ mysql, migrate: config.migrate, db: importar(archivos.pool, out) }));
