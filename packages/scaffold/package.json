@@ -1,0 +1,25 @@
+{
+  "name": "ascua-scaffold",
+  "version": "0.1.0",
+  "description": "De una tabla de brasa a un recurso de Ascua: consultas, formulario validado y rutas para listar, crear, editar y borrar.",
+  "keywords": ["ascua", "scaffold", "crud", "brasa", "sql", "forms"],
+  "homepage": "https://ascua.gitweave.run",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "bin": {
+    "ascua-scaffold": "index.js"
+  },
+  "files": ["index.js", "generate.js", "README.md", "LICENSE-MIT", "LICENSE-APACHE"],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vitest": "^5.0.3"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

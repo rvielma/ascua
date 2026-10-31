@@ -1,0 +1,619 @@
+/**
+ * De una tabla del esquema de brasa a los archivos de un recurso: consultas,
+ * esquema del formulario y rutas. Sin E/S: recibe la tabla y devuelve
+ * `{ ruta: contenido }`, para poder probarlo sin disco ni base.
+ */
+
+const español = /^es/i.test(process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || "");
+export const t = (es, en) => (español ? es : en);
+
+/** Lo que el formulario sabe editar; el resto (json, binarios, arreglos…) se deja fuera. */
+const EDITABLES = new Set(["integer", "decimal", "number", "boolean", "text", "uuid", "date", "datetime", "time", "enum"]);
+
+/** Columnas de auditoría que la base llena sola: con DEFAULT, no van al formulario. */
+const AUTOMATICAS = new Set(["created_at", "updated_at", "inserted_at", "createdAt", "updatedAt"]);
+
+/** Columnas de texto largo: `<textarea>` en vez de `<input>`. */
+const LARGAS = /^(body|content|description|bio|notes?|text|summary|comment)$/i;
+
+/** Palabras reservadas que no pueden ir sin comillas como nombre de columna o tabla. */
+const RESERVADAS = new Set(
+  "all and any as asc both case check column constraint create default desc distinct do else end false for foreign from grant group having in into is key limit not null offset on or order primary references select table then to true union unique user using when where with".split(
+    " ",
+  ),
+);
+
+/** `list_posts` → `["list", "posts"]`. */
+function palabras(n) {
+  return n
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((p) => p.toLowerCase());
+}
+
+export const pascal = (n) => palabras(n).map((p) => p[0].toUpperCase() + p.slice(1)).join("");
+export const camel = (n) => {
+  const p = pascal(n);
+  return p[0].toLowerCase() + p.slice(1);
+};
+
+/** Singular en inglés, lo justo para nombres de tablas: posts → post, categories → category. */
+export function singular(n) {
+  if (/ies$/i.test(n)) return n.slice(0, -3) + "y";
+  if (/(ss|us|is)$/i.test(n)) return n;
+  if (/(x|ch|sh|ss)es$/i.test(n)) return n.slice(0, -2);
+  if (/s$/i.test(n)) return n.slice(0, -1);
+  return n;
+}
+
+/** `published_at` → `Published at`. */
+function etiqueta(n) {
+  const p = palabras(n).join(" ");
+  return p[0].toUpperCase() + p.slice(1);
+}
+
+/** El nombre en SQL, con comillas solo si hace falta. */
+function sqlNombre(n, mysql) {
+  const simple = mysql ? /^[A-Za-z_][A-Za-z0-9_]*$/ : /^[a-z_][a-z0-9_]*$/;
+  if (simple.test(n) && !RESERVADAS.has(n.toLowerCase())) return n;
+  return mysql ? "`" + n.replace(/`/g, "``") + "`" : '"' + n.replace(/"/g, '""') + '"';
+}
+
+const esIdentificador = (n) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(n);
+const propiedad = (n) => (esIdentificador(n) ? n : JSON.stringify(n));
+const acceso = (n) => (esIdentificador(n) ? `.${n}` : `[${JSON.stringify(n)}]`);
+
+/** Error con un mensaje para quien usa la CLI, no una traza. */
+export class ScaffoldError extends Error {}
+
+/**
+ * Qué columnas van en cada parte del recurso. Lanza `ScaffoldError` si la
+ * tabla no se puede generar.
+ */
+export function analizar(tabla, { mysql }) {
+  if (tabla.view) throw new ScaffoldError(t(`\`${tabla.name}\` es una vista: no se puede editar`, `\`${tabla.name}\` is a view: it cannot be edited`));
+  if (tabla.primaryKey.length !== 1) {
+    throw new ScaffoldError(
+      tabla.primaryKey.length === 0
+        ? t(`\`${tabla.name}\` no tiene clave primaria`, `\`${tabla.name}\` has no primary key`)
+        : t(`\`${tabla.name}\` tiene una clave primaria compuesta; por ahora solo se genera con una columna`, `\`${tabla.name}\` has a composite primary key; only single-column keys are supported for now`),
+    );
+  }
+  const clave = tabla.columns.find((c) => c.name === tabla.primaryKey[0]);
+  if (!["integer", "text", "uuid"].includes(clave.kind) || clave.array) {
+    throw new ScaffoldError(t(`la clave primaria \`${clave.name}\` es ${clave.sqlType}: se admite entero, texto o uuid`, `primary key \`${clave.name}\` is ${clave.sqlType}: integer, text or uuid are supported`));
+  }
+  const claveAutomatica = clave.hasDefault;
+
+  const editables = [];
+  const fuera = [];
+  for (const c of tabla.columns) {
+    if (c.generated) continue;
+    if (c === clave && claveAutomatica) continue;
+    if (c.hasDefault && AUTOMATICAS.has(c.name)) continue;
+    if (!EDITABLES.has(c.kind) || c.array) {
+      if (!c.nullable && !c.hasDefault) {
+        throw new ScaffoldError(
+          t(
+            `la columna \`${c.name}\` (${c.sqlType}) es obligatoria y el formulario no sabe editarla; dale un DEFAULT o hazla nullable`,
+            `column \`${c.name}\` (${c.sqlType}) is required and the form cannot edit it; give it a DEFAULT or make it nullable`,
+          ),
+        );
+      }
+      fuera.push(c);
+      continue;
+    }
+    if (!esIdentificador(c.name)) {
+      throw new ScaffoldError(t(`la columna \`${c.name}\` no sirve como nombre de parámetro`, `column \`${c.name}\` cannot be used as a parameter name`));
+    }
+    editables.push(c);
+  }
+  // Sin clave automática, la clave se escribe al crear, pero no se cambia al editar.
+  const alCrear = editables;
+  const alEditar = editables.filter((c) => c !== clave);
+  if (alEditar.length === 0) throw new ScaffoldError(t(`\`${tabla.name}\` no tiene columnas que editar`, `\`${tabla.name}\` has no columns to edit`));
+
+  const visibles = tabla.columns.filter((c) => c !== clave && EDITABLES.has(c.kind) && !c.array).slice(0, 4);
+  return { clave, claveAutomatica, alCrear, alEditar, fuera, visibles, mysql };
+}
+
+/** Los nombres de las consultas del recurso. */
+export function nombres(tabla) {
+  const plural = pascal(tabla.name);
+  const uno = pascal(singular(tabla.name));
+  return {
+    plural,
+    uno,
+    list: `List${plural}`,
+    get: `Get${uno}`,
+    create: `Create${uno}`,
+    update: `Update${uno}`,
+    delete: `Delete${uno}`,
+  };
+}
+
+/** El SQL de las cinco consultas. Los parámetros `:nombre` valen en Postgres y en MySQL. */
+export function consultasSql(tabla, a, n) {
+  const q = (x) => sqlNombre(x, a.mysql);
+  const tab = q(tabla.name);
+  const pk = q(a.clave.name);
+  const columnas = a.alCrear.map((c) => q(c.name)).join(", ");
+  const valores = a.alCrear.map((c) => `:${c.name}`).join(", ");
+  const sets = a.alEditar.map((c) => `${q(c.name)} = :${c.name}`).join(",\n    ");
+  const crear =
+    a.mysql
+      ? `-- name: ${n.create} ${a.claveAutomatica ? ":execlastid" : ":exec"}\nINSERT INTO ${tab} (${columnas})\nVALUES (${valores});`
+      : `-- name: ${n.create} :one\nINSERT INTO ${tab} (${columnas})\nVALUES (${valores})\nRETURNING ${pk};`;
+  const actualizar = a.alEditar.length
+    ? `-- name: ${n.update} :execrows\nUPDATE ${tab}\nSET ${sets}\nWHERE ${pk} = :${a.clave.name};\n\n`
+    : "";
+  return (
+    `-- Generated by ascua-scaffold. Yours to edit: it is not generated again.\n\n` +
+    `-- name: ${n.list} :many\nSELECT * FROM ${tab}\nORDER BY ${pk} DESC\nLIMIT :limit OFFSET :offset;\n\n` +
+    `-- name: ${n.get} :one\nSELECT * FROM ${tab} WHERE ${pk} = :${a.clave.name};\n\n` +
+    `${crear}\n\n` +
+    actualizar +
+    `-- name: ${n.delete} :execrows\nDELETE FROM ${tab} WHERE ${pk} = :${a.clave.name};\n`
+  );
+}
+
+/** El esquema de `field` para una columna. */
+function campo(c, valoresEnum) {
+  const opcional = (s) => (c.nullable ? `field.optional(${s})` : s);
+  switch (c.kind) {
+    case "integer":
+      return opcional("field.number({ integer: true })");
+    case "decimal":
+    case "number":
+      return opcional("field.number()");
+    case "boolean":
+      // Una casilla sin marcar es `false`, nunca nula.
+      return "field.checkbox()";
+    case "enum":
+      return opcional(`field.choice(${valoresEnum})`);
+    case "text":
+      if (/(^|_)e-?mail$/i.test(c.name)) return opcional("field.email()");
+      // Obligatorio solo si la base lo exige y no tiene DEFAULT.
+      return c.nullable ? "field.optional(field.text())" : c.hasDefault ? "field.text({ min: 0 })" : "field.text()";
+    default:
+      // uuid, fechas y horas llegan como texto; la base las valida.
+      return opcional("field.text()");
+  }
+}
+
+/** El control HTML de una columna, dentro del `view` de `…Fields`. */
+function control(c, valoresEnum) {
+  const nombre = c.name;
+  const v = `values${acceso(nombre)}`;
+  const texto = `String(${v} ?? "")`;
+  // El esquema exige todo lo NOT NULL salvo casillas y texto con DEFAULT (que acepta vacío).
+  const req = !c.nullable && c.kind !== "boolean" && !(c.kind === "text" && c.hasDefault) ? " required" : "";
+  let html;
+  switch (c.kind) {
+    case "boolean":
+      html = `<input type="checkbox" name="${nombre}" prop:checked=\${${v} === "on"}>`;
+      break;
+    case "enum": {
+      const vacia = c.nullable ? `<option value=""></option>` : "";
+      html =
+        `<select name="${nombre}"${req}>${vacia}\n` +
+        `          <For each=\${() => ${valoresEnum}} key=\${(v: string) => v}\n` +
+        `               render=\${(v: string) => view\`<option prop:selected=\${${v} === v}>\${v}</option>\`}/>\n` +
+        `        </select>`;
+      break;
+    }
+    case "integer":
+      html = `<input type="number" name="${nombre}" step="1" prop:value=\${${texto}}${req}>`;
+      break;
+    case "decimal":
+    case "number":
+      html = `<input type="number" name="${nombre}" step="any" prop:value=\${${texto}}${req}>`;
+      break;
+    case "date":
+      html = `<input type="date" name="${nombre}" prop:value=\${${texto}}${req}>`;
+      break;
+    case "datetime":
+      html = `<input type="datetime-local" name="${nombre}" prop:value=\${${texto}}${req}>`;
+      break;
+    case "time":
+      html = `<input type="time" name="${nombre}" prop:value=\${${texto}}${req}>`;
+      break;
+    default:
+      if (LARGAS.test(nombre)) html = `<textarea name="${nombre}"${req}>\${${texto}}</textarea>`;
+      else if (/(^|_)e-?mail$/i.test(nombre)) html = `<input type="email" name="${nombre}" prop:value=\${${texto}}${req}>`;
+      else html = `<input name="${nombre}" prop:value=\${${texto}}${req}>`;
+  }
+  return (
+    `      <label>${etiqueta(nombre)}\n        ${html}\n      </label>\n` +
+    `      <p class="error">\${errors${acceso(nombre)} ?? ""}</p>`
+  );
+}
+
+/** Una fila de la base a los textos del formulario. */
+function aTexto(c, fila) {
+  const v = `${fila}${acceso(c.name)}`;
+  switch (c.kind) {
+    case "boolean":
+      return `${v} ? "on" : ""`;
+    case "date":
+      return `${v} == null ? "" : toDate(${v})`;
+    case "datetime":
+      return `${v} == null ? "" : toDateTime(${v})`;
+    default:
+      return `${v} == null ? "" : String(${v})`;
+  }
+}
+
+/**
+ * `duplicate()` del recurso: un UNIQUE o una clave repetidos vuelven al
+ * formulario con un 409 en vez de un 500. Postgres dice la columna en el
+ * `detail`; MySQL da el nombre del índice, así que ahí el error es general.
+ */
+function duplicado(mysql) {
+  const deteccion = mysql
+    ? `  if (e?.code !== "ER_DUP_ENTRY") throw error;
+  const field = "";`
+    : `  if (e?.code !== "23505") throw error;
+  // "Key (sku)=(H-1) already exists."
+  const column = /^Key \\(([^)]+)\\)=/.exec(String(e.detail))?.[1];
+  const field = column && !column.includes(",") ? column : "";`;
+  return `/**
+ * A duplicate of a UNIQUE column or of the key, as the same form again with
+ * the error under that field (409). Any other error is thrown again.
+ */
+export function duplicate(error: unknown, formData: FormData) {
+  const e = error as { code?: unknown; detail?: unknown } | null;
+${deteccion}
+  return fail(409, { ok: false as const, errors: { [field]: "Already taken." }, values: texts(formData) });
+}
+
+/** The text fields of a form, to fill it in again. */
+function texts(formData: FormData): FormValues {
+  const values: Record<string, string> = {};
+  for (const [name, value] of formData) if (typeof value === "string") values[name] = value;
+  return values;
+}
+`;
+}
+
+/** `src/resources/<tabla>.ts`: los esquemas, los campos y las conversiones. */
+export function recurso(tabla, a, n, { db, enums }) {
+  const valoresEnum = (c) => (c.values ? (enums.has(c.sqlType) ? `${camel(c.sqlType)}Values` : JSON.stringify(c.values)) : "[]");
+  const importsEnum = [...new Set(a.alCrear.filter((c) => c.kind === "enum" && enums.has(c.sqlType)).map((c) => `${camel(c.sqlType)}Values`))];
+  const usaFechas = a.alEditar.some((c) => c.kind === "date" || c.kind === "datetime");
+  const conClave = !a.claveAutomatica;
+
+  const esquema = a.alEditar.map((c) => `  ${propiedad(c.name)}: ${campo(c, valoresEnum(c))},`).join("\n");
+  const controles = (cols) => cols.map((c) => control(c, valoresEnum(c))).join("\n");
+  const aParams = a.alEditar
+    .map((c) => {
+      const v = `data${acceso(c.name)}`;
+      return `    ${propiedad(c.name)}: ${c.nullable && c.kind !== "boolean" ? `${v} ?? null` : v},`;
+    })
+    .join("\n");
+  const aValores = a.alEditar.map((c) => `    ${propiedad(c.name)}: ${aTexto(c, "row")},`).join("\n");
+
+  const fechas = usaFechas
+    ? `
+const pad = (n: number) => String(n).padStart(2, "0");
+/** A \`Date\` as the value of \`<input type="date">\`. */
+const toDate = (d: Date) => \`\${d.getFullYear()}-\${pad(d.getMonth() + 1)}-\${pad(d.getDate())}\`;
+/** A \`Date\` as the value of \`<input type="datetime-local">\`, in local time. */
+const toDateTime = (d: Date) => \`\${toDate(d)}T\${pad(d.getHours())}:\${pad(d.getMinutes())}\`;
+`
+    : "";
+
+  const nuevoEsquema = conClave
+    ? `
+/** The new ${singular(tabla.name)} form: the same fields plus the key, which is not edited later. */
+export const New${n.uno}Form = fields({
+  ${propiedad(a.clave.name)}: ${campo(a.clave, "[]")},
+  ...shape,
+});
+`
+    : `
+/** Creating asks for the same fields: the key comes from the database. */
+export const New${n.uno}Form = ${n.uno}Form;
+`;
+
+  const cuerpo = conClave
+    ? `<Show when=\${() => props.withKey === true}>\n${controles([a.clave]).replace(/^/gm, "  ")}\n      </Show>\n${controles(a.alEditar)}`
+    : controles(a.alEditar);
+
+  return `// Generated by ascua-scaffold from the \`${tabla.name}\` table. Yours to edit:
+// it is not generated again.
+import type { Infer } from "ascua";
+import { fail, field, fields } from "vite-plugin-ascua/site";
+
+import { ${[...importsEnum, `type ${n.get}Row`].join(", ")} } from "${db}";
+
+const shape = {
+${esquema}
+};
+
+/** What the ${singular(tabla.name)} form sends, validated on the server. */
+export const ${n.uno}Form = fields(shape);
+${nuevoEsquema}
+export type ${n.uno}Data = Infer<typeof ${n.uno}Form>;
+export type FormValues = Partial<Record<string, string | string[]>>;
+export type FormErrors = Partial<Record<string, string>>;
+${fechas}
+/** The form data as query parameters: empty optional fields become NULL. */
+export function ${camel(n.uno)}Params(data: ${n.uno}Data) {
+  return {
+${aParams}
+  };
+}
+
+${duplicado(a.mysql)}
+/** A row as the values of the form. */
+export function ${camel(n.uno)}Values(row: ${n.get}Row): FormValues {
+  return {
+${aValores}
+  };
+}
+
+/** The fields of the form, with the error of each one under it. */
+export function ${n.uno}Fields(props: { values: FormValues; errors: FormErrors${conClave ? "; withKey?: boolean" : ""} }) {
+  const { values, errors } = props;
+  return view\`
+    <div class="fields">
+${cuerpo}
+      <p class="error">\${errors[""] ?? ""}</p>
+      <style>
+        .fields { display: grid; gap: .25rem; max-width: 32rem; }
+        .fields label { display: grid; gap: .25rem; }
+        .error { color: crimson; margin: 0; min-height: 1.25em; }
+      </style>
+    </div>\`;
+}
+`;
+}
+
+/** Cómo se convierte el texto de la URL en el tipo de la clave. */
+function claveDeUrl(a) {
+  if (a.clave.kind === "integer") {
+    // `int8` entra como texto para no perder precisión; los demás, como número.
+    const ancho = a.clave.sqlType === "int8" && !a.mysql;
+    return { guarda: `/^\\d+$/.test(id)`, valor: ancho ? "id" : "Number(id)" };
+  }
+  if (a.clave.kind === "uuid") return { guarda: `/^[0-9a-f-]{36}$/i.test(id)`, valor: "id" };
+  return { guarda: "id !== \"\"", valor: "id" };
+}
+
+/** Las tres rutas del recurso. */
+export function rutas(tabla, a, n, { db, pool, resource, base }) {
+  const { guarda, valor } = claveDeUrl(a);
+  const pk = a.clave.name;
+  const fila = (r) => `${r}${acceso(pk)}`;
+  const titulo = etiqueta(tabla.name);
+  const uno = etiqueta(singular(tabla.name)).toLowerCase();
+  const forma = `${n.uno}Form`;
+  const params = `${camel(n.uno)}Params`;
+  const values = `${camel(n.uno)}Values`;
+  const campos = `${n.uno}Fields`;
+
+  const cabeceras = [pk, ...a.visibles.map((c) => c.name)].map((c) => `<th>${etiqueta(c)}</th>`).join("");
+  const celdas = a.visibles.map((c) => `<td>\${show(r${acceso(c.name)})}</td>`).join("");
+
+  const index = `// Generated by ascua-scaffold. Yours to edit: it is not generated again.
+import type { LoadContext } from "vite-plugin-ascua/site";
+
+import { ${camel(n.list)}, type ${n.list}Row } from "${db.index}";
+import { db } from "${pool.index}";
+
+const PAGE = 50;
+
+export const title = "${titulo}";
+
+export async function load(_params: Record<string, string>, { url }: LoadContext) {
+  const page = Math.max(1, Math.floor(Number(url.searchParams.get("page"))) || 1);
+  // One more than a page, to know whether there is a next one.
+  const rows = await ${camel(n.list)}(await db(), { limit: PAGE + 1, offset: (page - 1) * PAGE });
+  return { page, rows: rows.slice(0, PAGE), more: rows.length > PAGE };
+}
+
+/** How a value of any column reads in a cell. */
+function show(value: unknown): string {
+  if (value == null) return "";
+  if (value instanceof Date) return value.toLocaleString();
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  return String(value);
+}
+
+export default function ${n.plural}({ data }: { data: Awaited<ReturnType<typeof load>> }) {
+  return view\`
+    <section>
+      <h1>${titulo}</h1>
+      <p><a href="${base}/new">New ${uno}</a></p>
+      <table>
+        <thead><tr>${cabeceras}</tr></thead>
+        <tbody>
+          <For each=\${() => data.rows} key=\${(r: ${n.list}Row) => String(${fila("r")})}
+               render=\${(r: ${n.list}Row) => view\`<tr><td><a href=\${\`${base}/\${${fila("r")}}\`}>\${String(${fila("r")})}</a></td>${celdas}</tr>\`}/>
+        </tbody>
+      </table>
+      <nav>
+        <Show when=\${() => data.page > 1}><a href=\${\`?page=\${data.page - 1}\`}>Previous</a></Show>
+        <Show when=\${() => data.more}><a href=\${\`?page=\${data.page + 1}\`}>Next</a></Show>
+      </nav>
+    </section>\`;
+}
+`;
+
+  const nuevaForma = `New${n.uno}Form`;
+  const datos = a.claveAutomatica
+    ? `${params}(result.data)`
+    : `{ ...${params}(result.data), ${propiedad(pk)}: result.data${acceso(pk)} }`;
+  // Crear dentro de try: un UNIQUE repetido vuelve al formulario. La
+  // redirección va fuera, porque también se lanza.
+  const intento = (asignar, despues) =>
+    `${asignar ? `let ${asignar};\n    ` : ""}try {\n      ${asignar ? `${asignar} = ` : ""}await ${camel(n.create)}(await db(), ${datos});\n    } catch (error) {\n      return duplicate(error, formData);\n    }\n    throw redirect(\`${base}/\${${despues}}\`);`;
+  const despuesDeCrear = a.mysql
+    ? a.claveAutomatica
+      ? intento("id", "id")
+      : intento(null, `result.data${acceso(pk)}`)
+    : intento("row", fila("row!"));
+
+  const nuevo = `// Generated by ascua-scaffold. Yours to edit: it is not generated again.
+import { fail, redirect, validate, type ActionContext, type FormResult } from "vite-plugin-ascua/site";
+
+import { ${camel(n.create)} } from "${db.nested}";
+import { db } from "${pool.nested}";
+import { ${nuevaForma}, ${campos}, ${params}, duplicate } from "${resource.nested}";
+
+export const title = "New ${uno}";
+
+export const actions = {
+  async default({ formData }: ActionContext) {
+    const result = await validate(${nuevaForma}, formData);
+    if (!result.ok) return fail(400, result);
+    ${despuesDeCrear}
+  },
+};
+
+export default function New${n.uno}({ form }: { form?: FormResult<typeof ${nuevaForma}> }) {
+  const failed = form?.ok === false ? form : undefined;
+  return view\`
+    <section>
+      <h1>New ${uno}</h1>
+      <form method="post">
+        <${campos} values=\${failed?.values ?? {}} errors=\${failed?.errors ?? {}}${a.claveAutomatica ? "" : " withKey=\${true}"}/>
+        <button>Create</button>
+      </form>
+      <p><a href="${base}">Back</a></p>
+    </section>\`;
+}
+`;
+
+  const actualizar = a.alEditar.length
+    ? `
+  async default({ params, formData }: ActionContext<Params>) {
+    const id = key(params.id);
+    const result = await validate(${forma}, formData);
+    if (!result.ok) return fail(400, result);
+    let changed;
+    try {
+      changed = await ${camel(n.update)}(await db(), { ...${params}(result.data), ${propiedad(pk)}: id });
+    } catch (error) {
+      return duplicate(error, formData);
+    }
+    if (changed === 0) throw notFound();
+    throw redirect("${base}");
+  },`
+    : "";
+
+  const editar = `// Generated by ascua-scaffold. Yours to edit: it is not generated again.
+import { fail, notFound, redirect, validate, type ActionContext, type FormResult } from "vite-plugin-ascua/site";
+
+import { ${[camel(n.get), a.alEditar.length ? camel(n.update) : null, camel(n.delete)].filter(Boolean).join(", ")} } from "${db.nested}";
+import { db } from "${pool.nested}";
+import { ${forma}, ${campos}, ${params}, ${values}, duplicate } from "${resource.nested}";
+
+type Params = { id: string };
+
+/** The key from the URL, or a 404 if it cannot be one. */
+function key(id: string) {
+  if (!(${guarda})) throw notFound();
+  return ${valor};
+}
+
+export const title = ({ id }: Params) => \`${etiqueta(singular(tabla.name))} \${id}\`;
+
+export async function load({ id }: Params) {
+  const row = await ${camel(n.get)}(await db(), { ${propiedad(pk)}: key(id) });
+  if (!row) throw notFound();
+  return row;
+}
+
+export const actions = {${actualizar}
+  async delete({ params }: ActionContext<Params>) {
+    await ${camel(n.delete)}(await db(), { ${propiedad(pk)}: key(params.id) });
+    throw redirect("${base}");
+  },
+};
+
+export default function Edit${n.uno}({ data, form }: { data: Awaited<ReturnType<typeof load>>; form?: FormResult<typeof ${forma}> }) {
+  const failed = form?.ok === false ? form : undefined;
+  return view\`
+    <section>
+      <h1>${etiqueta(singular(tabla.name))} \${String(${fila("data")})}</h1>
+      ${a.alEditar.length ? `<form method="post">
+        <${campos} values=\${failed?.values ?? ${values}(data)} errors=\${failed?.errors ?? {}}/>
+        <button>Save</button>
+      </form>
+      ` : ""}<form method="post" action="?/delete">
+        <button>Delete</button>
+      </form>
+      <p><a href="${base}">Back</a></p>
+    </section>\`;
+}
+`;
+
+  return { index, nuevo, editar };
+}
+
+/** `src/pool.ts`: un pool para todo el servidor, con las migraciones aplicadas una vez. */
+export function piscina({ mysql, migrate, db }) {
+  if (mysql) {
+    return `// Generated by ascua-scaffold. Yours to edit: it is not generated again.
+import mysql from "mysql2/promise";
+${migrate ? `\nimport { migrate } from "${db}";\n` : ""}
+/** One pool for the whole server, from DATABASE_URL. */
+export const pool = mysql.createPool(process.env.DATABASE_URL ?? "mysql://root@127.0.0.1/app");
+${
+  migrate
+    ? `
+let ready: Promise<typeof pool> | undefined;
+
+/** The pool, once the pending migrations are applied. A failure is retried on the next request. */
+export function db(): Promise<typeof pool> {
+  ready ??= migrate(pool).then(
+    () => pool,
+    (error) => {
+      ready = undefined;
+      throw error;
+    },
+  );
+  return ready;
+}
+`
+    : `
+/** The pool. Migrations are applied by hand. */
+export async function db(): Promise<typeof pool> {
+  return pool;
+}
+`
+}`;
+  }
+  return `// Generated by ascua-scaffold. Yours to edit: it is not generated again.
+import pg from "pg";
+${migrate ? `\nimport { migrate } from "${db}";\n` : ""}
+/** One pool for the whole server: DATABASE_URL, or the PG* variables. */
+export const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+${
+  migrate
+    ? `
+let ready: Promise<pg.Pool> | undefined;
+
+/** The pool, once the pending migrations are applied. A failure is retried on the next request. */
+export function db(): Promise<pg.Pool> {
+  ready ??= migrate(pool).then(
+    () => pool,
+    (error) => {
+      ready = undefined;
+      throw error;
+    },
+  );
+  return ready;
+}
+`
+    : `
+/** The pool. Migrations are applied by hand. */
+export async function db(): Promise<pg.Pool> {
+  return pool;
+}
+`
+}`;
+}
