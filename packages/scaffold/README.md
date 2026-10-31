@@ -83,6 +83,31 @@ un `<form>` de HTML, así que también funciona sin JavaScript.
 - Un `UNIQUE` repetido vuelve con un 409 y el error bajo la celda de esa
   fila.
 
+## El admin
+
+```sh
+stil exec ascua-scaffold --admin
+```
+
+Genera todas las tablas a la vez bajo `/admin`, como el admin de Django:
+lista, alta, edición y grilla de cada una, un panel en `/admin` y una barra
+con las tablas.
+
+- **Pide usuario y contraseña** (HTTP Basic): `ADMIN_PASSWORD` y
+  `ADMIN_USER` («admin» por defecto). **Sin `ADMIN_PASSWORD`, `/admin` es un
+  404**: nunca queda abierto por olvido. Va en `src/routes/admin/_middleware.ts`,
+  para cambiarlo por el inicio de sesión del sitio (passkeys, una sesión)
+  cuando lo tenga.
+- **Reutiliza lo que hay**: una tabla que ya tiene sus consultas y su
+  `src/resources/<tabla>.ts` —de un `ascua-scaffold <tabla>` anterior— los
+  conserva y solo recibe sus páginas del admin.
+- **Lo que no puede generar lo salta y dice por qué**: vistas, claves
+  compuestas, columnas obligatorias que el formulario no sabe editar. El
+  panel las lista.
+- **Se puede volver a correr**: tras una migración nueva, agrega las tablas
+  nuevas y deja como están las que ya tenían página. `--force` las reescribe
+  todas.
+
 ## Requisitos
 
 - Un sitio con servidor: `ascua({ site: { mode: "server" } })` en
@@ -97,6 +122,7 @@ un `<form>` de HTML, así que también funciona sin JavaScript.
 
 ```text
 ascua-scaffold <tabla> [--config brasa.json] [--force]
+ascua-scaffold --admin [--config brasa.json] [--force]
 ```
 
 ## Licencia

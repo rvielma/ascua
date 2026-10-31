@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { analizar, ayudaRejilla, consultasSql, nombres, piscina, recurso, rejilla, rutas, ScaffoldError, singular } from "../generate.js";
+import { analizar, ayudaRejilla, consultasSql, datosAdmin, guardiaAdmin, marcoAdmin, nombres, panelAdmin, piscina, recurso, rejilla, rutas, ScaffoldError, singular } from "../generate.js";
 
 const col = (name, sqlType, kind, extra = {}) => ({
   name,
@@ -176,5 +176,29 @@ describe("grilla", () => {
       { key: "1", values: { name: "Saw" } },
       { key: "3", values: { name: "Rake XL" } },
     ]);
+  });
+});
+
+describe("admin", () => {
+  it("sin ADMIN_PASSWORD no existe; con ella, HTTP Basic comparado sin atajos", () => {
+    const g = guardiaAdmin();
+    expect(g).toContain("if (!password) throw notFound();");
+    expect(g).toContain('process.env.ADMIN_USER || "admin"');
+    expect(g).toContain("status: 401");
+    expect(g).toContain('"www-authenticate": \'Basic realm="admin", charset="UTF-8"\'');
+    expect(g).toContain('"x-robots-tag": "noindex"');
+    // UTF-8 antes de base64: btoa sola falla con una contraseña con ñ.
+    expect(g).toContain("new TextEncoder().encode(text)");
+  });
+
+  it("las tablas y las que quedaron fuera, sin comillas invertidas", () => {
+    const d = datosAdmin([{ name: "order_items", path: "/admin/order-items" }], [{ name: "v", reason: "`v` is a view" }]);
+    expect(d).toContain('{ name: "order_items", label: "Order items", path: "/admin/order-items" },');
+    expect(d).toContain('{ name: "v", reason: "v is a view" },');
+  });
+
+  it("el panel y la barra leen la lista de tablas", () => {
+    expect(marcoAdmin("../../resources/admin.js")).toContain('import { adminTables } from "../../resources/admin.js";');
+    expect(panelAdmin("../../resources/admin.js")).toContain("<Show when=${() => skippedTables.length > 0}>");
   });
 });
