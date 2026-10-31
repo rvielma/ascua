@@ -138,6 +138,14 @@ export async function main(argv = process.argv.slice(2)) {
   const propio = join(dirConsultas, `${tabla.name}.sql`);
   const ajenas = salida.queries.filter((x) => !(args.force && resolve(x.file) === propio));
   const repetidas = [n.list, n.get, n.create, n.update, n.delete].filter((q) => ajenas.some((x) => x.name === q));
+  const enPropio = repetidas.filter((q) => salida.queries.some((x) => x.name === q && resolve(x.file) === propio));
+  if (repetidas.length && enPropio.length === repetidas.length) {
+    // Las del ejemplo de `brasa init`, por ejemplo: están en el archivo que se va a escribir.
+    const archivo = relative(process.cwd(), propio);
+    throw new ScaffoldError(
+      t(`${archivo} ya tiene ${repetidas.join(", ")}. Con --force se reemplaza ese archivo`, `${archivo} already has ${repetidas.join(", ")}. Use --force to replace that file`),
+    );
+  }
   if (repetidas.length) {
     throw new ScaffoldError(
       t(`ya hay consultas con estos nombres: ${repetidas.join(", ")}. Quita esas o genera otra tabla`, `queries with these names already exist: ${repetidas.join(", ")}. Remove them or scaffold another table`),
