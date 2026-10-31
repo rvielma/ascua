@@ -76,6 +76,16 @@ obligatoria y no tiene `DEFAULT`, el comando lo dice y no genera nada.
 Lo generado es tuyo: no se vuelve a generar. Con `--force` se reescribe
 encima.
 
+## Claves compuestas
+
+Una tabla con `PRIMARY KEY (order_id, line)` lleva las partes en la URL,
+separadas por coma: `/order-lines/5,2`. Cada parte se valida antes de ir a
+la base, y una que falte o sobre es un 404.
+
+Una **tabla puente** —`post_tags (post_id, tag_id)`, nada más que la
+clave— se crea y se borra, sin edición ni grilla: el alta elige cada parte
+de un `<select>` y la lista muestra los nombres.
+
 ## La grilla
 
 `/products/grid` es la página entera editable, como una DataWindow de
@@ -109,9 +119,9 @@ con las tablas.
 - **Reutiliza lo que hay**: una tabla que ya tiene sus consultas y su
   `src/resources/<tabla>.ts` —de un `ascua-scaffold <tabla>` anterior— los
   conserva y solo recibe sus páginas del admin.
-- **Lo que no puede generar lo salta y dice por qué**: vistas, claves
-  compuestas, columnas obligatorias que el formulario no sabe editar. El
-  panel las lista.
+- **Lo que no puede generar lo salta y dice por qué**: vistas, columnas
+  obligatorias que el formulario no sabe editar, una clave compuesta con
+  `AUTO_INCREMENT` en MySQL. El panel las lista.
 - **Se puede volver a correr**: tras una migración nueva, agrega las tablas
   nuevas y deja como están las que ya tenían página. `--force` las reescribe
   todas.
@@ -122,9 +132,9 @@ con las tablas.
   `vite.config.ts` (`create-ascua --template server`).
 - `brasa.json` y las migraciones de brasa (`brasa init`). Las relaciones
   piden brasa-sql 0.2.0 o más nuevo, que describe las claves foráneas.
-- Una tabla con clave primaria de una sola columna: entero, texto o uuid. Si
-  es `serial` o tiene `DEFAULT`, la pone la base; si no, se pide al crear y
-  no se cambia al editar.
+- Una tabla con clave primaria de entero, texto o uuid, de una columna o
+  compuesta. Lo que tenga `serial` o `DEFAULT` lo pone la base; lo demás se
+  pide al crear y no se cambia al editar.
 - La conexión sale de `DATABASE_URL`.
 
 ## Opciones

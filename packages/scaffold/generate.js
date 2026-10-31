@@ -73,24 +73,35 @@ export class ScaffoldError extends Error {}
  */
 export function analizar(tabla, { mysql, tablas = [] }) {
   if (tabla.view) throw new ScaffoldError(t(`\`${tabla.name}\` es una vista: no se puede editar`, `\`${tabla.name}\` is a view: it cannot be edited`));
-  if (tabla.primaryKey.length !== 1) {
+  if (tabla.primaryKey.length === 0) {
+    throw new ScaffoldError(t(`\`${tabla.name}\` no tiene clave primaria`, `\`${tabla.name}\` has no primary key`));
+  }
+  const claves = tabla.primaryKey.map((nombre) => tabla.columns.find((c) => c.name === nombre));
+  for (const clave of claves) {
+    if (!["integer", "text", "uuid"].includes(clave.kind) || clave.array) {
+      throw new ScaffoldError(t(`la clave primaria \`${clave.name}\` es ${clave.sqlType}: se admite entero, texto o uuid`, `primary key \`${clave.name}\` is ${clave.sqlType}: integer, text or uuid are supported`));
+    }
+    if (!esIdentificador(clave.name)) {
+      throw new ScaffoldError(t(`la columna \`${clave.name}\` no sirve como nombre de parámetro`, `column \`${clave.name}\` cannot be used as a parameter name`));
+    }
+  }
+  // MySQL solo devuelve el id que generó un INSERT: con una clave compuesta
+  // con AUTO_INCREMENT, no se sabría a qué fila ir después de crearla.
+  if (mysql && claves.length > 1 && claves.some((c) => c.hasDefault)) {
     throw new ScaffoldError(
-      tabla.primaryKey.length === 0
-        ? t(`\`${tabla.name}\` no tiene clave primaria`, `\`${tabla.name}\` has no primary key`)
-        : t(`\`${tabla.name}\` tiene una clave primaria compuesta; por ahora solo se genera con una columna`, `\`${tabla.name}\` has a composite primary key; only single-column keys are supported for now`),
+      t(`\`${tabla.name}\` tiene una clave compuesta con AUTO_INCREMENT: MySQL no devuelve la clave entera al insertar`, `\`${tabla.name}\` has a composite key with AUTO_INCREMENT: MySQL does not return the whole key on insert`),
     );
   }
-  const clave = tabla.columns.find((c) => c.name === tabla.primaryKey[0]);
-  if (!["integer", "text", "uuid"].includes(clave.kind) || clave.array) {
-    throw new ScaffoldError(t(`la clave primaria \`${clave.name}\` es ${clave.sqlType}: se admite entero, texto o uuid`, `primary key \`${clave.name}\` is ${clave.sqlType}: integer, text or uuid are supported`));
-  }
-  const claveAutomatica = clave.hasDefault;
+  // La base pone la clave entera: un serial, una identidad, un DEFAULT.
+  const claveAutomatica = claves.length === 1 && claves[0].hasDefault;
+  const clave = claves[0];
 
   const editables = [];
   const fuera = [];
   for (const c of tabla.columns) {
     if (c.generated) continue;
-    if (c === clave && claveAutomatica) continue;
+    // Una parte de la clave con DEFAULT la pone la base.
+    if (claves.includes(c) && c.hasDefault) continue;
     if (c.hasDefault && AUTOMATICAS.has(c.name)) continue;
     if (!EDITABLES.has(c.kind) || c.array) {
       if (!c.nullable && !c.hasDefault) {
@@ -109,12 +120,15 @@ export function analizar(tabla, { mysql, tablas = [] }) {
     }
     editables.push(c);
   }
-  // Sin clave automática, la clave se escribe al crear, pero no se cambia al editar.
+  // La clave se escribe al crear, pero no se cambia al editar. Una tabla puente
+  // —post_tags (post_id, tag_id)— no tiene nada más: se crea y se borra.
   const alCrear = editables;
-  const alEditar = editables.filter((c) => c !== clave);
-  if (alEditar.length === 0) throw new ScaffoldError(t(`\`${tabla.name}\` no tiene columnas que editar`, `\`${tabla.name}\` has no columns to edit`));
+  const alEditar = editables.filter((c) => !claves.includes(c));
+  if (alCrear.length === 0) throw new ScaffoldError(t(`\`${tabla.name}\` no tiene columnas que escribir`, `\`${tabla.name}\` has no columns to write`));
+  // Lo que la clave pide al crear: las partes sin DEFAULT.
+  const clavesAlCrear = claves.filter((c) => !c.hasDefault);
 
-  const visibles = tabla.columns.filter((c) => c !== clave && EDITABLES.has(c.kind) && !c.array).slice(0, 4);
+  const visibles = tabla.columns.filter((c) => !claves.includes(c) && EDITABLES.has(c.kind) && !c.array).slice(0, 4);
 
   // Las columnas que apuntan a otra tabla se eligen de una lista.
   const relaciones = [];
@@ -123,7 +137,7 @@ export function analizar(tabla, { mysql, tablas = [] }) {
     if (!destino) continue;
     relaciones.push({ columna: c, tabla: destino.name, valor: c.references.column, etiqueta: etiquetaDe(destino, c.references.column) });
   }
-  return { clave, claveAutomatica, alCrear, alEditar, fuera, visibles, relaciones, mysql };
+  return { clave, claves, clavesAlCrear, claveAutomatica, alCrear, alEditar, fuera, visibles, relaciones, mysql, conGrilla: alEditar.length > 0 };
 }
 
 /** Las columnas que se prefieren para nombrar una fila de otra tabla. */
@@ -161,7 +175,9 @@ export function nombres(tabla) {
 export function consultasSql(tabla, a, n) {
   const q = (x) => sqlNombre(x, a.mysql);
   const tab = q(tabla.name);
-  const pk = q(a.clave.name);
+  const pk = a.claves.map((c) => q(c.name)).join(", ");
+  const donde = a.claves.map((c) => `${q(c.name)} = :${c.name}`).join(" AND ");
+  const orden = a.claves.map((c) => `${q(c.name)} DESC`).join(", ");
   const columnas = a.alCrear.map((c) => q(c.name)).join(", ");
   const valores = a.alCrear.map((c) => `:${c.name}`).join(", ");
   const sets = a.alEditar.map((c) => `${q(c.name)} = :${c.name}`).join(",\n    ");
@@ -170,15 +186,15 @@ export function consultasSql(tabla, a, n) {
       ? `-- name: ${n.create} ${a.claveAutomatica ? ":execlastid" : ":exec"}\nINSERT INTO ${tab} (${columnas})\nVALUES (${valores});`
       : `-- name: ${n.create} :one\nINSERT INTO ${tab} (${columnas})\nVALUES (${valores})\nRETURNING ${pk};`;
   const actualizar = a.alEditar.length
-    ? `-- name: ${n.update} :execrows\nUPDATE ${tab}\nSET ${sets}\nWHERE ${pk} = :${a.clave.name};\n\n`
+    ? `-- name: ${n.update} :execrows\nUPDATE ${tab}\nSET ${sets}\nWHERE ${donde};\n\n`
     : "";
   return (
     `-- Generated by ascua-scaffold. Yours to edit: it is not generated again.\n\n` +
-    `-- name: ${n.list} :many\nSELECT * FROM ${tab}\nORDER BY ${pk} DESC\nLIMIT :limit OFFSET :offset;\n\n` +
-    `-- name: ${n.get} :one\nSELECT * FROM ${tab} WHERE ${pk} = :${a.clave.name};\n\n` +
+    `-- name: ${n.list} :many\nSELECT * FROM ${tab}\nORDER BY ${orden}\nLIMIT :limit OFFSET :offset;\n\n` +
+    `-- name: ${n.get} :one\nSELECT * FROM ${tab} WHERE ${donde};\n\n` +
     `${crear}\n\n` +
     actualizar +
-    `-- name: ${n.delete} :execrows\nDELETE FROM ${tab} WHERE ${pk} = :${a.clave.name};\n` +
+    `-- name: ${n.delete} :execrows\nDELETE FROM ${tab} WHERE ${donde};\n` +
     a.relaciones
       .map(
         (r) =>
@@ -338,7 +354,7 @@ export function recurso(tabla, a, n, { db, enums }) {
   const valoresEnum = (c) => (c.values ? (enums.has(c.sqlType) ? `${camel(c.sqlType)}Values` : JSON.stringify(c.values)) : "[]");
   const importsEnum = [...new Set(a.alCrear.filter((c) => c.kind === "enum" && enums.has(c.sqlType)).map((c) => `${camel(c.sqlType)}Values`))];
   const usaFechas = a.alEditar.some((c) => c.kind === "date" || c.kind === "datetime");
-  const conClave = !a.claveAutomatica;
+  const conClave = a.clavesAlCrear.length > 0;
 
   const esquema = a.alEditar.map((c) => `  ${propiedad(c.name)}: ${campo(c, valoresEnum(c))},`).join("\n");
   const controles = (cols) => cols.map((c) => control(c, valoresEnum(c), relacionDe(a, c))).join("\n");
@@ -387,7 +403,7 @@ const toDateTime = (d: Date) => \`\${toDate(d)}T\${pad(d.getHours())}:\${pad(d.g
     ? `
 /** The new ${singular(tabla.name)} form: the same fields plus the key, which is not edited later. */
 export const New${n.uno}Form = fields({
-  ${propiedad(a.clave.name)}: ${campo(a.clave, "[]")},
+${a.clavesAlCrear.map((c) => `  ${propiedad(c.name)}: ${campo(c, valoresEnum(c))},`).join("\n")}
   ...shape,
 });
 `
@@ -397,7 +413,7 @@ export const New${n.uno}Form = ${n.uno}Form;
 `;
 
   const cuerpo = conClave
-    ? `<Show when=\${() => props.withKey === true}>\n${controles([a.clave]).replace(/^/gm, "  ")}\n      </Show>\n${controles(a.alEditar)}`
+    ? `<Show when=\${() => props.withKey === true}>\n${controles(a.clavesAlCrear).replace(/^/gm, "  ")}\n      </Show>\n${controles(a.alEditar)}`
     : controles(a.alEditar);
 
   return `// Generated by ascua-scaffold from the \`${tabla.name}\` table. Yours to edit:
@@ -453,22 +469,60 @@ ${cuerpo}
 `;
 }
 
-/** Cómo se convierte el texto de la URL en el tipo de la clave. */
-function claveDeUrl(a) {
-  if (a.clave.kind === "integer") {
+/** Cómo se valida y se convierte una parte de la clave que llega como texto en `v`. */
+function parteClave(c, v, mysql) {
+  if (c.kind === "integer") {
     // `int8` entra como texto para no perder precisión; los demás, como número.
-    const ancho = a.clave.sqlType === "int8" && !a.mysql;
-    return { guarda: `/^\\d+$/.test(id)`, valor: ancho ? "id" : "Number(id)" };
+    const ancho = c.sqlType === "int8" && !mysql;
+    return { guarda: `/^\\d+$/.test(${v})`, valor: ancho ? v : `Number(${v})` };
   }
-  if (a.clave.kind === "uuid") return { guarda: `/^[0-9a-f-]{36}$/i.test(id)`, valor: "id" };
-  return { guarda: "id !== \"\"", valor: "id" };
+  if (c.kind === "uuid") return { guarda: `/^[0-9a-f-]{36}$/i.test(${v})`, valor: v };
+  return { guarda: `${v} !== ""`, valor: v };
+}
+
+/**
+ * `key(id)` en TypeScript: del texto de la clave a los parámetros de las
+ * consultas, o un 404. Una clave compuesta va como sus partes, cada una
+ * codificada, separadas por comas: `5,2`.
+ */
+export function funcionClave(a) {
+  if (a.claves.length === 1) {
+    const c = a.claves[0];
+    const { guarda, valor } = parteClave(c, "id", a.mysql);
+    return `/** The key from the URL, or a 404 if it cannot be one. */
+function key(id: string) {
+  if (!(${guarda})) throw notFound();
+  return { ${propiedad(c.name)}: ${valor} };
+}`;
+  }
+  const partes = a.claves.map((c, i) => parteClave(c, `k${i}`, a.mysql));
+  return `/** The key from the URL —its parts, each one encoded, joined by commas— or a 404. */
+function key(id: string) {
+  const parts = id.split(",").map((part) => {
+    try {
+      return decodeURIComponent(part);
+    } catch {
+      return "";
+    }
+  });
+  if (parts.length !== ${a.claves.length}) throw notFound();
+  const [${a.claves.map((_, i) => `k${i}`).join(", ")}] = parts as [${a.claves.map(() => "string").join(", ")}];
+  if (!(${partes.map((x) => x.guarda).join(" && ")})) throw notFound();
+  return { ${a.claves.map((c, i) => `${propiedad(c.name)}: ${partes[i].valor}`).join(", ")} };
+}`;
+}
+
+/** El texto de la clave de una fila (`src` es una expresión), como lo lee `key()`. */
+export function textoClave(a, src) {
+  if (a.claves.length === 1) return `String(${src}${acceso(a.claves[0].name)})`;
+  return `[${a.claves.map((c) => `${src}${acceso(c.name)}`).join(", ")}].map((v) => encodeURIComponent(String(v))).join(",")`;
 }
 
 /** Las tres rutas del recurso. */
 export function rutas(tabla, a, n, { db, pool, resource, base }) {
-  const { guarda, valor } = claveDeUrl(a);
-  const pk = a.clave.name;
-  const fila = (r) => `${r}${acceso(pk)}`;
+  // El texto de la clave de una fila y su enlace.
+  const texto = (src) => textoClave(a, src);
+  const enlace = (src) => `\`${base}/\${encodeURIComponent(${texto(src)})}\``;
   const titulo = etiqueta(tabla.name);
   const uno = etiqueta(singular(tabla.name)).toLowerCase();
   const forma = `${n.uno}Form`;
@@ -477,9 +531,14 @@ export function rutas(tabla, a, n, { db, pool, resource, base }) {
   const campos = `${n.uno}Fields`;
   const opcionesFn = `${camel(n.uno)}Options`;
 
-  const cabeceras = [pk, ...a.visibles.map((c) => c.name)].map((c) => `<th>${etiqueta(c)}</th>`).join("");
+  const cabeceras = [...a.claves.map((c) => c.name), ...a.visibles.map((c) => c.name)].map((c) => `<th>${etiqueta(c)}</th>`).join("");
   // Una columna que apunta a otra tabla se lee por su nombre, no por su clave.
-  const conOpciones = a.visibles.some((c) => relacionDe(a, c));
+  const conOpciones = [...a.claves, ...a.visibles].some((c) => relacionDe(a, c));
+  const leer = (c) => (relacionDe(a, c) ? `label(data.options${acceso(c.name)}, r${acceso(c.name)})` : `String(r${acceso(c.name)})`);
+  // La primera parte de la clave enlaza a la fila; las demás se leen.
+  const celdasClave = a.claves
+    .map((c, i) => (i === 0 ? `<td><a href=\${${enlace("r")}}>\${${leer(c)}}</a></td>` : `<td>\${${leer(c)}}</td>`))
+    .join("");
   const celdas = a.visibles
     .map((c) => (relacionDe(a, c) ? `<td>\${label(data.options${acceso(c.name)}, r${acceso(c.name)})}</td>` : `<td>\${show(r${acceso(c.name)})}</td>`))
     .join("");
@@ -519,12 +578,12 @@ export default function ${n.plural}({ data }: { data: Awaited<ReturnType<typeof 
   return view\`
     <section>
       <h1>${titulo}</h1>
-      <p><a href="${base}/new">New ${uno}</a> · <a href="${base}/grid">Edit as a grid</a></p>
+      <p><a href="${base}/new">New ${uno}</a>${a.conGrilla ? ` · <a href="${base}/grid">Edit as a grid</a>` : ""}</p>
       <table>
         <thead><tr>${cabeceras}</tr></thead>
         <tbody>
-          <For each=\${() => data.rows} key=\${(r: ${n.list}Row) => String(${fila("r")})}
-               render=\${(r: ${n.list}Row) => view\`<tr><td><a href=\${\`${base}/\${${fila("r")}}\`}>\${String(${fila("r")})}</a></td>${celdas}</tr>\`}/>
+          <For each=\${() => data.rows} key=\${(r: ${n.list}Row) => ${texto("r")}}
+               render=\${(r: ${n.list}Row) => view\`<tr>${celdasClave}${celdas}</tr>\`}/>
         </tbody>
       </table>
       <nav>
@@ -536,18 +595,18 @@ export default function ${n.plural}({ data }: { data: Awaited<ReturnType<typeof 
 `;
 
   const nuevaForma = `New${n.uno}Form`;
-  const datos = a.claveAutomatica
-    ? `${params}(result.data)`
-    : `{ ...${params}(result.data), ${propiedad(pk)}: result.data${acceso(pk)} }`;
+  const datos = a.clavesAlCrear.length
+    ? `{ ...${params}(result.data), ${a.clavesAlCrear.map((c) => `${propiedad(c.name)}: result.data${acceso(c.name)}`).join(", ")} }`
+    : `${params}(result.data)`;
   // Crear dentro de try: un UNIQUE repetido vuelve al formulario. La
   // redirección va fuera, porque también se lanza.
   const intento = (asignar, despues) =>
-    `${asignar ? `let ${asignar};\n    ` : ""}try {\n      ${asignar ? `${asignar} = ` : ""}await ${camel(n.create)}(await db(), ${datos});\n    } catch (error) {\n      return rejected(error, formData);\n    }\n    throw redirect(\`${base}/\${${despues}}\`);`;
+    `${asignar ? `let ${asignar};\n    ` : ""}try {\n      ${asignar ? `${asignar} = ` : ""}await ${camel(n.create)}(await db(), ${datos});\n    } catch (error) {\n      return rejected(error, formData);\n    }\n    throw redirect(${despues});`;
   const despuesDeCrear = a.mysql
     ? a.claveAutomatica
-      ? intento("id", "id")
-      : intento(null, `result.data${acceso(pk)}`)
-    : intento("row", fila("row!"));
+      ? intento("id", `\`${base}/\${id}\``)
+      : intento(null, enlace("result.data"))
+    : intento("row", enlace("row!"));
 
   const nuevo = `// Generated by ascua-scaffold. Yours to edit: it is not generated again.
 import { fail, redirect, validate, type ActionContext, type FormResult } from "vite-plugin-ascua/site";
@@ -592,7 +651,7 @@ export default function New${n.uno}({ data, form }: { data: Awaited<ReturnType<t
     if (!result.ok) return fail(400, result);
     let changed;
     try {
-      changed = await ${camel(n.update)}(await db(), { ...${params}(result.data), ${propiedad(pk)}: id });
+      changed = await ${camel(n.update)}(await db(), { ...${params}(result.data), ...id });
     } catch (error) {
       return rejected(error, formData);
     }
@@ -610,16 +669,12 @@ import { ${forma}, ${campos}, ${params}, ${values}, ${opcionesFn}, rejected } fr
 
 type Params = { id: string };
 
-/** The key from the URL, or a 404 if it cannot be one. */
-function key(id: string) {
-  if (!(${guarda})) throw notFound();
-  return ${valor};
-}
+${funcionClave(a)}
 
 export const title = ({ id }: Params) => \`${etiqueta(singular(tabla.name))} \${id}\`;
 
 export async function load({ id }: Params) {
-  const row = await ${camel(n.get)}(await db(), { ${propiedad(pk)}: key(id) });
+  const row = await ${camel(n.get)}(await db(), key(id));
   if (!row) throw notFound();
   return { row, options: await ${opcionesFn}(await db()) };
 }
@@ -627,7 +682,7 @@ export async function load({ id }: Params) {
 export const actions = {${actualizar}
   async delete({ params, formData }: ActionContext<Params>) {
     try {
-      await ${camel(n.delete)}(await db(), { ${propiedad(pk)}: key(params.id) });
+      await ${camel(n.delete)}(await db(), key(params.id));
     } catch (error) {
       return rejected(error, formData);
     }
@@ -641,7 +696,7 @@ export default function Edit${n.uno}({ data, form }: { data: Awaited<ReturnType<
   const shown = failed && Object.keys(failed.values).length > 0 ? failed.values : ${values}(data.row);
   return view\`
     <section>
-      <h1>${etiqueta(singular(tabla.name))} \${String(${fila("data.row")})}</h1>
+      <h1>${etiqueta(singular(tabla.name))} \${${a.claves.map((c) => `String(data.row${acceso(c.name)})`).join(' + " · " + ')}}</h1>
       ${a.alEditar.length ? `<form method="post">
         <${campos} values=\${shown} errors=\${failed?.errors ?? {}} options=\${data.options}/>
         <button>Save</button>
@@ -754,15 +809,13 @@ export function valoresEnumDe(c, enums) {
 
 /** `src/routes/<tabla>/grid.ts`: la página entera editable, como una DataWindow. */
 export function rejilla(tabla, a, n, { db, pool, resource, grid, base, enums }) {
-  const { guarda, valor } = claveDeUrl(a);
-  const pk = a.clave.name;
   const titulo = etiqueta(tabla.name);
   const forma = `${n.uno}Form`;
   const params = `${camel(n.uno)}Params`;
   const values = `${camel(n.uno)}Values`;
   const importsEnum = [...new Set(a.alEditar.filter((c) => c.kind === "enum" && enums.has(c.sqlType)).map((c) => `${camel(c.sqlType)}Values`))];
   const columnas = a.alEditar.map((c) => JSON.stringify(c.name)).join(", ");
-  const cabeceras = [pk, ...a.alEditar.map((c) => c.name)].map((c) => `<th>${etiqueta(c)}</th>`).join("");
+  const cabeceras = [a.claves.map((c) => etiqueta(c.name)).join(" · "), ...a.alEditar.map((c) => etiqueta(c.name))].map((c) => `<th>${c}</th>`).join("");
   const celdas = a.alEditar.map((c) => celda(c, valoresEnumDe(c, enums), relacionDe(a, c))).join("\n               ");
   const opcionesFn = `${camel(n.uno)}Options`;
 
@@ -783,11 +836,7 @@ const COLUMNS = [${columnas}] as const;
 
 export const title = "${titulo}";
 
-/** The key from the form, or a 404 if it cannot be one. */
-function key(id: string) {
-  if (!(${guarda})) throw notFound();
-  return ${valor};
-}
+${funcionClave(a)}
 
 export async function load(_params: Record<string, string>, { url }: LoadContext) {
   const page = Math.max(1, Math.floor(Number(url.searchParams.get("page"))) || 1);
@@ -795,7 +844,7 @@ export async function load(_params: Record<string, string>, { url }: LoadContext
   return {
     page,
     more: rows.length > PAGE,
-    rows: rows.slice(0, PAGE).map((row) => ({ key: String(row${acceso(pk)}), values: ${values}(row) })),
+    rows: rows.slice(0, PAGE).map((row) => ({ key: ${textoClave(a, "row")}, values: ${values}(row) })),
     options: await ${opcionesFn}(await db()),
   };
 }
@@ -824,7 +873,7 @@ export const actions = {
       await transaction(await db(), async (tx) => {
         for (const row of valid) {
           current = row.key;
-          await ${camel(n.update)}(tx, { ...${params}(row.data), ${propiedad(pk)}: key(row.key) });
+          await ${camel(n.update)}(tx, { ...${params}(row.data), ...key(row.key) });
         }
       });
     } catch (error) {
@@ -855,7 +904,7 @@ export default function ${n.plural}Grid({ data, form }: { data: Awaited<ReturnTy
           <tbody>
             <For each=\${() => rows} key=\${(r: Row) => r.key}
                  render=\${(r: Row) => view\`<tr>
-               <td><a href=\${\`${base}/\${r.key}\`}>\${r.key}</a><input type="hidden" name=\${\`k\${r.index}\`} value=\${r.key}><input type="hidden" name=\${\`w\${r.index}\`} value=\${r.was}><small class="error">\${r.errors[""] ?? ""}</small></td>
+               <td><a href=\${\`${base}/\${encodeURIComponent(r.key)}\`}>\${r.key}</a><input type="hidden" name=\${\`k\${r.index}\`} value=\${r.key}><input type="hidden" name=\${\`w\${r.index}\`} value=\${r.was}><small class="error">\${r.errors[""] ?? ""}</small></td>
                ${celdas}
              </tr>\`}/>
           </tbody>
@@ -879,13 +928,13 @@ export default function ${n.plural}Grid({ data, form }: { data: Awaited<ReturnTy
 
 /** `src/resources/admin.ts`: las tablas del admin. Se reescribe en cada `--admin`. */
 export function datosAdmin(incluidas, saltadas) {
-  const filas = incluidas.map((x) => `  { name: ${JSON.stringify(x.name)}, label: ${JSON.stringify(etiqueta(x.name))}, path: ${JSON.stringify(x.path)} },`).join("\n");
+  const filas = incluidas.map((x) => `  { name: ${JSON.stringify(x.name)}, label: ${JSON.stringify(etiqueta(x.name))}, path: ${JSON.stringify(x.path)}, grid: ${x.grid !== false} },`).join("\n");
   // Los motivos vienen de la CLI, con \`nombres\` entre comillas invertidas: en la página, sin ellas.
   const fuera = saltadas.map((x) => `  { name: ${JSON.stringify(x.name)}, reason: ${JSON.stringify(x.reason.replace(/\`/g, ""))} },`).join("\n");
   return `// Written by \`ascua-scaffold --admin\` each time it runs: edits here are lost.
 
 /** The tables the admin manages, in the order of the migrations. */
-export const adminTables: readonly { name: string; label: string; path: string }[] = [
+export const adminTables: readonly { name: string; label: string; path: string; grid: boolean }[] = [
 ${filas}
 ];
 
@@ -986,7 +1035,7 @@ export default function Admin() {
         <thead><tr><th>Table</th><th></th></tr></thead>
         <tbody>
           <For each=\${() => adminTables} key=\${(t: AdminTable) => t.name}
-               render=\${(t: AdminTable) => view\`<tr><td><a href=\${t.path}>\${t.label}</a></td><td><a href=\${\`\${t.path}/new\`}>New</a> · <a href=\${\`\${t.path}/grid\`}>Grid</a></td></tr>\`}/>
+               render=\${(t: AdminTable) => view\`<tr><td><a href=\${t.path}>\${t.label}</a></td><td><a href=\${\`\${t.path}/new\`}>New</a><Show when=\${() => t.grid}> · <a href=\${\`\${t.path}/grid\`}>Grid</a></Show></td></tr>\`}/>
         </tbody>
       </table>
       <Show when=\${() => skippedTables.length > 0}>

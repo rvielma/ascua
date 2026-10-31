@@ -54,7 +54,8 @@ describe("analizar", () => {
 
   it("rechaza lo que no puede generar, con un mensaje", () => {
     expect(() => analizar({ ...products, view: true }, { mysql: false })).toThrow(ScaffoldError);
-    expect(() => analizar({ ...products, primaryKey: ["id", "sku"] }, { mysql: false })).toThrow(/compuesta|composite/);
+    // Una clave compuesta con AUTO_INCREMENT: MySQL no la devuelve entera al insertar.
+    expect(() => analizar({ ...products, primaryKey: ["id", "sku"] }, { mysql: true })).toThrow(/AUTO_INCREMENT/);
     const obligatoria = { ...products, columns: [...products.columns, col("doc", "jsonb", "json")] };
     expect(() => analizar(obligatoria, { mysql: false })).toThrow(/doc/);
   });
@@ -112,7 +113,7 @@ describe("recurso", () => {
 describe("rutas", () => {
   it("la clave de la URL se valida antes de ir a la base", () => {
     const { editar, index } = rutasDe(products, analizar(products, { mysql: false }));
-    expect(editar).toContain("if (!(/^\\d+$/.test(id))) throw notFound();\n  return Number(id);");
+    expect(editar).toContain("if (!(/^\\d+$/.test(id))) throw notFound();\n  return { id: Number(id) };");
     expect(editar).toContain("async delete({ params, formData }: ActionContext<Params>)");
     expect(editar).toContain("return rejected(error, formData);");
     expect(index).toContain("limit: PAGE + 1");
@@ -121,7 +122,7 @@ describe("rutas", () => {
   it("int8 de Postgres entra como texto, para no perder precisión", () => {
     const tabla = { ...products, columns: [col("id", "int8", "integer", { hasDefault: true }), ...products.columns.slice(1)] };
     const { editar } = rutasDe(tabla, analizar(tabla, { mysql: false }));
-    expect(editar).toContain("  return id;\n}");
+    expect(editar).toContain("  return { id: id };\n}");
   });
 });
 
@@ -149,7 +150,7 @@ describe("grilla", () => {
     expect(g).toContain('const COLUMNS = ["sku", "description", "price", "active", "category"] as const;');
     expect(g).toContain("const result = await validate(ProductForm, row.values);");
     expect(g).toContain("await transaction(await db(), async (tx) => {");
-    expect(g).toContain("await updateProduct(tx, { ...productParams(row.data), id: key(row.key) });");
+    expect(g).toContain("await updateProduct(tx, { ...productParams(row.data), ...key(row.key) });");
     expect(g).toContain("return fail(409, { errors: { [current]: taken.data.errors }, values } satisfies Failed);");
     expect(g).toContain('<select name=${`c${r.index}.category`}><For each=${() => categoryValues}');
   });
@@ -193,7 +194,7 @@ describe("admin", () => {
 
   it("las tablas y las que quedaron fuera, sin comillas invertidas", () => {
     const d = datosAdmin([{ name: "order_items", path: "/admin/order-items" }], [{ name: "v", reason: "`v` is a view" }]);
-    expect(d).toContain('{ name: "order_items", label: "Order items", path: "/admin/order-items" },');
+    expect(d).toContain('{ name: "order_items", label: "Order items", path: "/admin/order-items", grid: true },');
     expect(d).toContain('{ name: "v", reason: "v is a view" },');
   });
 
@@ -240,5 +241,54 @@ describe("relaciones", () => {
     const b = analizar(products, { mysql: false, tablas: [products] });
     expect(b.relaciones).toEqual([]);
     expect(recurso(products, b, nombres(products), { db: "../db.js", enums: new Set(["category"]) })).toContain("export type Options = Record<string, never>;");
+  });
+});
+
+describe("claves compuestas", () => {
+  const lines = {
+    name: "order_lines",
+    view: false,
+    primaryKey: ["order_id", "line"],
+    columns: [col("order_id", "int8", "integer"), col("line", "int4", "integer"), col("qty", "int4", "integer")],
+  };
+  const a = analizar(lines, { mysql: false });
+  const n = nombres(lines);
+
+  it("el SQL filtra por todas las partes y devuelve la clave entera", () => {
+    const sql = consultasSql(lines, a, n);
+    expect(sql).toContain("SELECT * FROM order_lines WHERE order_id = :order_id AND line = :line;");
+    expect(sql).toContain("ORDER BY order_id DESC, line DESC");
+    expect(sql).toContain("RETURNING order_id, line;");
+    expect(sql).toContain("UPDATE order_lines\nSET qty = :qty\nWHERE order_id = :order_id AND line = :line;");
+  });
+
+  it("la URL lleva las partes separadas por comas, y se validan una a una", () => {
+    const { index, editar, nuevo } = rutasDe(lines, a);
+    expect(editar).toContain("if (parts.length !== 2) throw notFound();");
+    expect(editar).toContain("if (!(/^\\d+$/.test(k0) && /^\\d+$/.test(k1))) throw notFound();");
+    expect(editar).toContain("return { order_id: k0, line: Number(k1) };");
+    expect(index).toContain('[r.order_id, r.line].map((v) => encodeURIComponent(String(v))).join(",")');
+    expect(nuevo).toContain("{ ...orderLineParams(result.data), order_id: result.data.order_id, line: result.data.line }");
+    // El alta pide la clave entera; la edición, no.
+    const r = recurso(lines, a, n, { db: "../db.js", enums: new Set() });
+    expect(r).toContain("export const NewOrderLineForm = fields({\n  order_id: field.number({ integer: true }),\n  line: field.number({ integer: true }),\n  ...shape,\n});");
+  });
+
+  it("una tabla puente se crea y se borra, sin edición ni grilla", () => {
+    const tags = {
+      name: "post_tags",
+      view: false,
+      primaryKey: ["post_id", "tag_id"],
+      columns: [col("post_id", "int4", "integer"), col("tag_id", "int4", "integer")],
+    };
+    const b = analizar(tags, { mysql: false });
+    expect(b.alEditar).toEqual([]);
+    expect(b.conGrilla).toBe(false);
+    const sql = consultasSql(tags, b, nombres(tags));
+    expect(sql).not.toContain("UPDATE");
+    const { index, editar } = rutasDe(tags, b);
+    expect(index).not.toContain("Edit as a grid");
+    expect(editar).not.toContain("<button>Save</button>");
+    expect(editar).toContain('<form method="post" action="?/delete">');
   });
 });

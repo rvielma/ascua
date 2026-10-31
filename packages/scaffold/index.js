@@ -158,7 +158,8 @@ function planTabla(p, tabla, { prefijo, force, reutilizar }) {
 
   const sql = join(p.dirConsultas, `${tabla.name}.sql`);
   const archivoRecurso = join(p.raiz, "src", "resources", `${carpeta}.ts`);
-  const consultas = [n.list, n.get, n.create, n.update, n.delete, ...a.relaciones.map((r) => consultaOpciones(n, r))];
+  // Una tabla puente no tiene Update: no hay nada que editar.
+  const consultas = [n.list, n.get, n.create, ...(a.alEditar.length ? [n.update] : []), n.delete, ...a.relaciones.map((r) => consultaOpciones(n, r))];
   const hay = consultas.filter((q) => p.salida.queries.some((x) => x.name === q));
   // Un recurso de un ascua-scaffold anterior a las relaciones no trae `<x>Options`.
   const conOpciones = existsSync(archivoRecurso) && readFileSync(archivoRecurso, "utf8").includes(`function ${camel(n.uno)}Options(`);
@@ -198,6 +199,8 @@ function planTabla(p, tabla, { prefijo, force, reutilizar }) {
     delete archivos.sql;
     delete archivos.recurso;
   }
+  // Una tabla puente no tiene qué editar: no lleva grilla.
+  if (!a.conGrilla) delete archivos.rejilla;
   const existentes = Object.values(archivos).filter((f) => existsSync(f));
   if (existentes.length && !force) {
     const lista = existentes.map((f) => relative(p.raiz, f)).join(", ");
@@ -214,20 +217,22 @@ function planTabla(p, tabla, { prefijo, force, reutilizar }) {
     index: r.index,
     nuevo: r.nuevo,
     editar: r.editar,
-    rejilla: rejilla(tabla, a, n, {
+  };
+  if (a.conGrilla) {
+    contenidos.rejilla = rejilla(tabla, a, n, {
       db: importar(archivos.rejilla, p.out),
       pool: importar(archivos.rejilla, p.pool),
       resource: importar(archivos.rejilla, archivoRecurso),
       grid: importar(archivos.rejilla, p.ayuda),
       base,
       enums,
-    }),
-  };
+    });
+  }
   if (!reusa) {
     contenidos.sql = consultasSql(tabla, a, n);
     contenidos.recurso = recurso(tabla, a, n, { db: importar(archivoRecurso, p.out), enums });
   }
-  return { tabla: tabla.name, base, archivos, contenidos, reusa };
+  return { tabla: tabla.name, base, archivos, contenidos, reusa, grilla: a.conGrilla };
 }
 
 /** Escribe los planes y lo común (el pool, el ayudante de la grilla); devuelve lo escrito. */
@@ -274,7 +279,7 @@ function admin(p, args) {
     // Una tabla que ya tiene su página en el admin se queda como está.
     const carpeta = tabla.name.replace(/_/g, "-").toLowerCase();
     if (!args.force && existsSync(join(p.raiz, "src", "routes", "admin", carpeta, "index.ts"))) {
-      conservadas.push({ name: tabla.name, path: `/admin/${carpeta}` });
+      conservadas.push({ name: tabla.name, path: `/admin/${carpeta}`, grid: existsSync(join(p.raiz, "src", "routes", "admin", carpeta, "grid.ts")) });
       continue;
     }
     try {
@@ -293,7 +298,7 @@ function admin(p, args) {
   const datos = join(p.raiz, "src", "resources", "admin.ts");
   // En el orden de las migraciones, las de antes y las nuevas.
   const orden = p.salida.tables.map((x) => x.name);
-  const incluidas = [...conservadas, ...planes.map((x) => ({ name: x.tabla, path: x.base }))].sort((a, b) => orden.indexOf(a.name) - orden.indexOf(b.name));
+  const incluidas = [...conservadas, ...planes.map((x) => ({ name: x.tabla, path: x.base, grid: x.grilla }))].sort((a, b) => orden.indexOf(a.name) - orden.indexOf(b.name));
   const extra = { [datos]: datosAdmin(incluidas, saltadas) };
   const propios = {
     [join(dir, "_middleware.ts")]: guardiaAdmin(),
