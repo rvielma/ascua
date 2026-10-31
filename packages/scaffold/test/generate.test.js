@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { analizar, ayudaRejilla, consultasSql, datosAdmin, guardiaAdmin, marcoAdmin, nombres, panelAdmin, piscina, recurso, rejilla, rutas, ScaffoldError, singular } from "../generate.js";
+import { analizar, ayudaRejilla, consultaOpciones, consultasSql, datosAdmin, guardiaAdmin, marcoAdmin, nombres, panelAdmin, piscina, recurso, rejilla, rutas, ScaffoldError, singular } from "../generate.js";
 
 const col = (name, sqlType, kind, extra = {}) => ({
   name,
@@ -90,10 +90,10 @@ describe("recurso", () => {
     expect(r).toContain("  price: field.number(),");
     expect(r).toContain("  active: field.checkbox(),");
     expect(r).toContain("  category: field.choice(categoryValues),");
-    expect(r).toContain('import { categoryValues, type GetProductRow } from "../db.js";');
+    expect(r).toContain('import { categoryValues, type Queryable, type GetProductRow } from "../db.js";');
     expect(r).toContain("description: data.description ?? null,");
     expect(r).toContain('<textarea name="description">');
-    expect(r).toContain('if (e?.code !== "23505") throw error;');
+    expect(r).toContain('if (e?.code === "23503") {');
   });
 
   it("con clave escrita por el usuario, el alta la pide y la edición no", () => {
@@ -113,8 +113,8 @@ describe("rutas", () => {
   it("la clave de la URL se valida antes de ir a la base", () => {
     const { editar, index } = rutasDe(products, analizar(products, { mysql: false }));
     expect(editar).toContain("if (!(/^\\d+$/.test(id))) throw notFound();\n  return Number(id);");
-    expect(editar).toContain("async delete({ params }: ActionContext<Params>)");
-    expect(editar).toContain("return duplicate(error, formData);");
+    expect(editar).toContain("async delete({ params, formData }: ActionContext<Params>)");
+    expect(editar).toContain("return rejected(error, formData);");
     expect(index).toContain("limit: PAGE + 1");
   });
 
@@ -200,5 +200,45 @@ describe("admin", () => {
   it("el panel y la barra leen la lista de tablas", () => {
     expect(marcoAdmin("../../resources/admin.js")).toContain('import { adminTables } from "../../resources/admin.js";');
     expect(panelAdmin("../../resources/admin.js")).toContain("<Show when=${() => skippedTables.length > 0}>");
+  });
+});
+
+describe("relaciones", () => {
+  const categories = { name: "categories", view: false, primaryKey: ["id"], columns: [col("id", "int4", "integer", { hasDefault: true }), col("slug", "text", "text"), col("name", "text", "text")] };
+  const items = {
+    name: "items",
+    view: false,
+    primaryKey: ["id"],
+    columns: [
+      col("id", "int4", "integer", { hasDefault: true }),
+      col("category_id", "int4", "integer", { nullable: true, references: { table: "categories", column: "id" } }),
+      col("title", "text", "text"),
+    ],
+  };
+  const a = analizar(items, { mysql: false, tablas: [categories, items] });
+  const n = nombres(items);
+
+  it("la etiqueta es la columna con nombre de nombre, y la consulta trae las opciones", () => {
+    expect(a.relaciones.map((r) => [r.columna.name, r.tabla, r.valor, r.etiqueta])).toEqual([["category_id", "categories", "id", "name"]]);
+    expect(consultaOpciones(n, a.relaciones[0])).toBe("ItemCategoryIdOptions");
+    expect(consultasSql(items, a, n)).toContain("-- name: ItemCategoryIdOptions :many\n-- The choices for category_id, by name.\nSELECT id AS value, name AS label FROM categories\nORDER BY name\nLIMIT 1000;");
+  });
+
+  it("el formulario elige de una lista, y la lista muestra el nombre", () => {
+    const r = recurso(items, a, n, { db: "../db.js", enums: new Set() });
+    expect(r).toContain("export type Options = { category_id: Option[] };");
+    expect(r).toContain("export async function itemOptions(db: Queryable): Promise<Options> {");
+    expect(r).toContain('<select name="category_id"><option value=""></option>');
+    expect(r).toContain("<For each=${() => props.options.category_id}");
+    const { index, nuevo, editar } = rutasDe(items, a);
+    expect(index).toContain("<td>${label(data.options.category_id, r.category_id)}</td>");
+    expect(nuevo).toContain("return { options: await itemOptions(await db()) };");
+    expect(editar).toContain("return { row, options: await itemOptions(await db()) };");
+  });
+
+  it("sin relaciones, Options vacío y sin consultas de más", () => {
+    const b = analizar(products, { mysql: false, tablas: [products] });
+    expect(b.relaciones).toEqual([]);
+    expect(recurso(products, b, nombres(products), { db: "../db.js", enums: new Set(["category"]) })).toContain("export type Options = Record<string, never>;");
   });
 });

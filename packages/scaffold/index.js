@@ -16,7 +16,7 @@ import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { analizar, ayudaRejilla, consultasSql, datosAdmin, guardiaAdmin, marcoAdmin, nombres, panelAdmin, piscina, recurso, rejilla, rutas, ScaffoldError, t } from "./generate.js";
+import { analizar, ayudaRejilla, camel, consultaOpciones, consultasSql, datosAdmin, guardiaAdmin, marcoAdmin, nombres, panelAdmin, piscina, recurso, rejilla, rutas, ScaffoldError, t } from "./generate.js";
 
 const AYUDA = t(
   `Uso: ascua-scaffold <tabla> [opciones]
@@ -146,7 +146,7 @@ async function proyecto(args) {
  * y su `resources/<tabla>.ts` los conserva y solo recibe rutas nuevas.
  */
 function planTabla(p, tabla, { prefijo, force, reutilizar }) {
-  const a = analizar(tabla, { mysql: p.mysql });
+  const a = analizar(tabla, { mysql: p.mysql, tablas: p.salida.tables });
   const n = nombres(tabla);
   const carpeta = tabla.name.replace(/_/g, "-").toLowerCase();
   if (carpeta === "grid") {
@@ -158,9 +158,16 @@ function planTabla(p, tabla, { prefijo, force, reutilizar }) {
 
   const sql = join(p.dirConsultas, `${tabla.name}.sql`);
   const archivoRecurso = join(p.raiz, "src", "resources", `${carpeta}.ts`);
-  const consultas = [n.list, n.get, n.create, n.update, n.delete];
+  const consultas = [n.list, n.get, n.create, n.update, n.delete, ...a.relaciones.map((r) => consultaOpciones(n, r))];
   const hay = consultas.filter((q) => p.salida.queries.some((x) => x.name === q));
-  const reusa = reutilizar && !force && hay.length === consultas.length && existsSync(archivoRecurso);
+  // Un recurso de un ascua-scaffold anterior a las relaciones no trae `<x>Options`.
+  const conOpciones = existsSync(archivoRecurso) && readFileSync(archivoRecurso, "utf8").includes(`function ${camel(n.uno)}Options(`);
+  const reusa = reutilizar && !force && hay.length === consultas.length && conOpciones;
+  if (reutilizar && !force && hay.length === consultas.length && existsSync(archivoRecurso) && !conOpciones) {
+    throw new ScaffoldError(
+      t(`${relative(p.raiz, archivoRecurso)} es de un ascua-scaffold anterior: regenéralo con \`ascua-scaffold ${tabla.name} --force\``, `${relative(p.raiz, archivoRecurso)} is from an older ascua-scaffold: regenerate it with \`ascua-scaffold ${tabla.name} --force\``),
+    );
+  }
 
   if (!reusa) {
     // Con --force, las del archivo que se va a reescribir no cuentan.

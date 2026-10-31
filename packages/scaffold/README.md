@@ -54,10 +54,18 @@ y vuelve a generar el módulo de brasa con las consultas nuevas.
   enum, `type="date"` para fechas, `field.email` para una columna que se
   llame `email`, `<textarea>` para `description`, `body` o `notes`. Lo
   nullable es opcional y vacío se guarda como `NULL`.
+- **Relaciones**: una columna con clave foránea (`category_id integer
+  REFERENCES categories`) se elige de un `<select>` con las filas de la otra
+  tabla, por su nombre —la columna `name`, `title`, `email`… que tenga—, y la
+  lista muestra ese nombre en vez del número. Las opciones salen de una
+  consulta generada, `ProductCategoryIdOptions`, que puedes cambiar.
 - **Formularios de HTML**, sin islas: funcionan sin una línea de JavaScript.
   Un error de validación vuelve a la página con un 400, cada mensaje bajo su
-  campo y lo escrito en su sitio. Un `UNIQUE` repetido, con un 409 y el error
-  bajo esa columna, no con un 500.
+  campo y lo escrito en su sitio.
+- **Lo que la base rechaza vuelve al formulario** con un 409, no con un 500:
+  un `UNIQUE` repetido («Already taken.»), una clave foránea que no existe
+  («Does not exist.») y borrar una fila que otras usan («Still used by other
+  rows.»), con el error bajo su columna. En Postgres y en MySQL.
 - **La clave de la URL se valida** antes de llegar a la base: `/products/abc`
   es un 404. Un `bigint` entra como texto, para no perder precisión.
 
@@ -80,8 +88,8 @@ un `<form>` de HTML, así que también funciona sin JavaScript.
   (`ProductForm`) y se guardan todas en una sola transacción
   (`transaction()` de brasa): si una falla, no se escribe ninguna, y el
   error aparece en su celda.
-- Un `UNIQUE` repetido vuelve con un 409 y el error bajo la celda de esa
-  fila.
+- Lo que la base rechaza —un `UNIQUE` repetido, una clave foránea que no
+  existe— vuelve con un 409 y el error en esa fila.
 
 ## El admin
 
@@ -112,7 +120,8 @@ con las tablas.
 
 - Un sitio con servidor: `ascua({ site: { mode: "server" } })` en
   `vite.config.ts` (`create-ascua --template server`).
-- `brasa.json` y las migraciones de brasa (`brasa init`).
+- `brasa.json` y las migraciones de brasa (`brasa init`). Las relaciones
+  piden brasa-sql 0.2.0 o más nuevo, que describe las claves foráneas.
 - Una tabla con clave primaria de una sola columna: entero, texto o uuid. Si
   es `serial` o tiene `DEFAULT`, la pone la base; si no, se pide al crear y
   no se cambia al editar.
