@@ -1,6 +1,6 @@
 {
   "name": "ascua-scaffold",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Generadores para Ascua, como en Rails: ascua g scaffold Post title:string crea la migración, las consultas, el formulario validado y las rutas; ascua db:migrate la aplica.",
   "keywords": [
     "ascua",
@@ -22,6 +22,8 @@
     "index.js",
     "generate.js",
     "migration.js",
+    "new.js",
+    "versions.json",
     "migrate-runner.js",
     "output.js",
     "README.md",
@@ -32,12 +34,17 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepack": "node scripts/versions.js",
+    "postpack": "node -e \"require('node:fs').rmSync('versions.json', { force: true })\""
   },
   "devDependencies": {
     "vitest": "^5.0.3"
   },
   "publishConfig": {
     "access": "public"
+  },
+  "dependencies": {
+    "create-ascua": "^0.2.1"
   }
 }

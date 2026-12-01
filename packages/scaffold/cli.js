@@ -2,6 +2,7 @@
 /**
  * `ascua`: los generadores y la base, como en Rails.
  *
+ *   ascua new blog [-d mysql]
  *   ascua g scaffold Post title:string! body:text published:boolean user:references
  *   ascua g model User name:string! email:string:uniq
  *   ascua g migration add_slug_to_posts
@@ -24,6 +25,7 @@ const AQUI = dirname(fileURLToPath(import.meta.url));
 const AYUDA = t(
   `Uso: ascua <comando> [opciones]
 
+  new <nombre> [-d postgres|mysql]      un sitio nuevo con servidor y base de datos
   g scaffold <Modelo> [campo:tipo...]   tabla nueva y su CRUD: migración, consultas, formulario y rutas
   g scaffold <tabla>                    el CRUD de una tabla que ya está en las migraciones
   g model <Modelo> campo:tipo...        solo la migración (y el módulo de brasa)
@@ -41,9 +43,11 @@ Cada tabla lleva id, created_at y updated_at.
 Opciones:
   --config <ruta>   el brasa.json (por defecto, el del directorio actual)
   --force           reescribe los archivos que ya existan
+  --skip-install    new: no instala las dependencias
   -h, --help        esta ayuda`,
   `Usage: ascua <command> [options]
 
+  new <name> [-d postgres|mysql]        a new site with a server and a database
   g scaffold <Model> [field:type...]    new table and its CRUD: migration, queries, form and routes
   g scaffold <table>                    the CRUD for a table already in the migrations
   g model <Model> field:type...         just the migration (and the brasa module)
@@ -61,17 +65,21 @@ Every table gets id, created_at and updated_at.
 Options:
   --config <path>   the brasa.json (default: the one in the current directory)
   --force           overwrite files that already exist
+  --skip-install    new: do not install the dependencies
   -h, --help        this help`,
 );
 
 /** `["g", "scaffold", "Post", "title:string", "--force"]` → comando, posicionales y opciones. */
 export function leerArgumentos(argv) {
-  const salida = { comando: [], config: "brasa.json", force: false, ayuda: false };
+  const salida = { comando: [], config: "brasa.json", force: false, ayuda: false, database: "postgres", instalar: true };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "-h" || a === "--help") salida.ayuda = true;
     else if (a === "-v" || a === "--version") salida.comando.unshift("version");
     else if (a === "--force") salida.force = true;
+    else if (a === "--skip-install") salida.instalar = false;
+    else if (a === "-d" || a === "--database") salida.database = argv[++i];
+    else if (a.startsWith("--database=")) salida.database = a.slice("--database=".length);
     else if (a === "--config") salida.config = argv[++i];
     else if (a.startsWith("--config=")) salida.config = a.slice("--config=".length);
     else if (a.startsWith("-")) throw new ScaffoldError(t(`opción desconocida: ${a}`, `unknown option: ${a}`));
@@ -150,6 +158,24 @@ async function generar(args, [tipo, nombre, ...campos]) {
   throw new ScaffoldError(t(`no sé generar «${tipo}»: scaffold, model, migration o admin`, `cannot generate "${tipo}": scaffold, model, migration or admin`));
 }
 
+/** `new`: el sitio, y cómo seguir. */
+async function crearSitio(args, [dir, ...resto]) {
+  if (resto.length) throw new ScaffoldError(t(`sobra: ${resto.join(" ")}`, `unexpected: ${resto.join(" ")}`));
+  const { nuevo } = await import("./new.js");
+  const r = nuevo(dir, { dialecto: args.database === "postgresql" ? "postgres" : args.database, instalar: args.instalar });
+  const exec = r.pm === "npm" ? "npx" : r.pm === "stil" ? "stil exec" : `${r.pm} exec`;
+  const correr = r.pm === "npm" ? "npm run" : `${r.pm} run`;
+  console.log("");
+  if (!r.instalado) console.log(t(`Falta instalar: cd ${dir} && ${r.pm} install`, `Still to install: cd ${dir} && ${r.pm} install`));
+  console.log(t("Sigue:", "Next:"));
+  console.log(`  cd ${dir}`);
+  console.log(`  ${exec} ascua g scaffold Post title:string! body:text`);
+  console.log(`  ${exec} ascua db:migrate`);
+  console.log(`  ${correr} dev`);
+  console.log(t(`La base es la de .env (${args.database === "mysql" ? "MySQL" : "Postgres"}); créala si no existe.`, `The database is the one in .env (${args.database === "mysql" ? "MySQL" : "Postgres"}); create it if it does not exist.`));
+  return r.instalado || !args.instalar ? 0 : 1;
+}
+
 /** `db:migrate`: regenera el módulo y aplica lo pendiente con su `migrate()`. */
 async function migrar(args) {
   const [mayor, menor] = process.versions.node.split(".").map(Number);
@@ -177,6 +203,7 @@ export async function main(argv = process.argv.slice(2)) {
     console.log(AYUDA);
     return args.ayuda ? 0 : 1;
   }
+  if (comando === "new") return crearSitio(args, resto);
   if (comando === "g" || comando === "generate") return generar(args, resto);
   if (comando === "db:migrate") return migrar(args);
   if (comando === "version") {

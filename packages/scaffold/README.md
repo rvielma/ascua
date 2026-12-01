@@ -6,10 +6,16 @@ el formulario validado en el servidor— en un comando, con SQL de verdad
 debajo gracias a [brasa](https://www.npmjs.com/package/brasa-sql).
 
 ```sh
-stil add -D ascua-scaffold brasa-sql   # o npm i -D ascua-scaffold brasa-sql
-stil add pg                            # o mysql2, con "dialect": "mysql"
-stil exec brasa init
+stil dlx ascua-scaffold new blog       # o npx ascua-scaffold new blog; -d mysql para MySQL
+cd blog
+createdb blog_development              # la base de .env
 ```
+
+`ascua new` deja un sitio con servidor (la plantilla `server` de
+[create-ascua](https://www.npmjs.com/package/create-ascua)) y la base lista:
+`brasa.json`, `db/`, `pg` o `mysql2`, brasa-sql, ascua-scaffold y un `.env`
+con `DATABASE_URL`, fuera del control de versiones. En un sitio que ya existe:
+`stil add -D ascua-scaffold brasa-sql` y `stil add pg`.
 
 ```text
 $ stil exec ascua g scaffold Post title:string! body:text published:boolean user:references
@@ -38,13 +44,15 @@ $ stil exec ascua db:migrate
 == 20261201154500 create_posts: migrated (0.0211s) ============================
 ```
 
-Con `DATABASE_URL` apuntando a la base (o en `.env`), `/posts` ya funciona.
+Con `DATABASE_URL` apuntando a la base (o en `.env`, que `src/pool.ts` lee en
+desarrollo), `/posts` ya funciona.
 Antes de escribir nada, brasa compila la migración y las consultas nuevas: si
 algo no cuadra, el comando lo dice y no deja archivos a medias.
 
 ## Los comandos
 
 ```text
+ascua new <nombre> [-d postgres|mysql]    un sitio nuevo con su base
 ascua g scaffold <Modelo> campo:tipo...   la tabla nueva y su recurso
 ascua g scaffold <tabla>                  el recurso de una tabla que ya existe
 ascua g model <Modelo> campo:tipo...      solo la migración

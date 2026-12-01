@@ -1,8 +1,9 @@
 {
   "lockfileVersion": 3,
   "name": "ascua-scaffold",
-  "version": "0.1.0",
+  "version": "0.7.0",
   "roots": {
+    "create-ascua": "^0.2.1",
     "vitest": "^5.0.3"
   },
   "packages": {
@@ -225,6 +226,12 @@
       "resolved": "https://registry.npmjs.org/chai/-/chai-6.3.0.tgz",
       "integrity": "sha512-XWAtwJ6OHO+tj0EKCs0Y2UamnyOxseZWltU4x2U2wh8g4AigdjwvtUjvLP2tqkA/avxHEtzxNaqGq/YGNwckKg==",
       "published_at": 1790795884,
+      "hasScripts": false
+    },
+    "create-ascua@0.2.1": {
+      "resolved": "https://registry.npmjs.org/create-ascua/-/create-ascua-0.2.1.tgz",
+      "integrity": "sha512-nET6mAnc3M2y6jmxAAuZpkvAZm3Eva842Seaqekgn54ZMG3xS3aS9whmGLoy8mHH1m1nJCKUrn1jJDswgFV/xg==",
+      "published_at": 1791822483,
       "hasScripts": false
     },
     "detect-libc@2.1.2": {

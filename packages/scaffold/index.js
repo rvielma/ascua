@@ -398,7 +398,11 @@ export function admin(p, args) {
   return 0;
 }
 
+/** Lo que es del comando `ascua`: así `stil dlx ascua-scaffold new blog` también sirve. */
+const DE_ASCUA = new Set(["new", "g", "generate", "db:migrate"]);
+
 export async function main(argv = process.argv.slice(2)) {
+  if (DE_ASCUA.has(argv[0])) return (await import("./cli.js")).main(argv);
   const args = leerArgumentos(argv);
   if (args.ayuda || (!args.table && !args.admin)) {
     console.log(AYUDA);
