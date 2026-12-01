@@ -180,7 +180,9 @@ export function consultasSql(tabla, a, n) {
   const orden = a.claves.map((c) => `${q(c.name)} DESC`).join(", ");
   const columnas = a.alCrear.map((c) => q(c.name)).join(", ");
   const valores = a.alCrear.map((c) => `:${c.name}`).join(", ");
-  const sets = a.alEditar.map((c) => `${q(c.name)} = :${c.name}`).join(",\n    ");
+  // En Postgres nada pone `updated_at` al editar (en MySQL, ON UPDATE): lo pone la consulta.
+  const sello = !a.mysql && tabla.columns.some((c) => c.name === "updated_at" && c.hasDefault && c.kind === "datetime") ? [`updated_at = now()`] : [];
+  const sets = [...a.alEditar.map((c) => `${q(c.name)} = :${c.name}`), ...sello].join(",\n    ");
   const crear =
     a.mysql
       ? `-- name: ${n.create} ${a.claveAutomatica ? ":execlastid" : ":exec"}\nINSERT INTO ${tab} (${columnas})\nVALUES (${valores});`

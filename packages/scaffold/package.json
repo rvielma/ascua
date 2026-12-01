@@ -1,15 +1,33 @@
 {
   "name": "ascua-scaffold",
-  "version": "0.5.0",
-  "description": "De una tabla de brasa a un recurso de Ascua: consultas, formulario validado y rutas para listar, crear, editar y borrar.",
-  "keywords": ["ascua", "scaffold", "crud", "brasa", "sql", "forms"],
+  "version": "0.6.0",
+  "description": "Generadores para Ascua, como en Rails: ascua g scaffold Post title:string crea la migración, las consultas, el formulario validado y las rutas; ascua db:migrate la aplica.",
+  "keywords": [
+    "ascua",
+    "scaffold",
+    "crud",
+    "brasa",
+    "sql",
+    "forms"
+  ],
   "homepage": "https://ascua.gitweave.run",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "bin": {
+    "ascua": "cli.js",
     "ascua-scaffold": "index.js"
   },
-  "files": ["index.js", "generate.js", "README.md", "LICENSE-MIT", "LICENSE-APACHE"],
+  "files": [
+    "cli.js",
+    "index.js",
+    "generate.js",
+    "migration.js",
+    "migrate-runner.js",
+    "output.js",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
   "engines": {
     "node": ">=20"
   },

@@ -16,6 +16,7 @@ import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { decir } from "./output.js";
 import { analizar, ayudaRejilla, camel, consultaOpciones, consultasSql, datosAdmin, guardiaAdmin, marcoAdmin, nombres, panelAdmin, piscina, recurso, rejilla, rutas, ScaffoldError, t } from "./generate.js";
 
 const AYUDA = t(
@@ -89,7 +90,7 @@ async function cargarBrasa(raiz) {
   return { compile: brasa.compile, bin };
 }
 
-function leerSql(dir) {
+export function leerSql(dir) {
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .filter((n) => n.endsWith(".sql"))
@@ -105,7 +106,7 @@ function importar(desde, hacia) {
 }
 
 /** brasa.json, el esquema y el brasa del proyecto. */
-async function proyecto(args) {
+export async function proyecto(args) {
   const rutaConfig = resolve(args.config);
   const raiz = dirname(rutaConfig);
   if (!existsSync(rutaConfig)) {
@@ -113,31 +114,49 @@ async function proyecto(args) {
   }
   const config = { ...POR_DEFECTO, ...JSON.parse(readFileSync(rutaConfig, "utf8")) };
   const brasa = await cargarBrasa(raiz);
-  const dirConsultas = resolve(raiz, config.queries);
-  const salida = brasa.compile({
-    dialect: config.dialect,
-    migrate: config.migrate,
-    migrations: leerSql(resolve(raiz, config.migrations)),
-    queries: leerSql(dirConsultas),
-  });
-  if (salida.code === null) {
-    throw new ScaffoldError(t("el esquema o las consultas tienen errores: corre `brasa generate` para verlos", "the schema or the queries have errors: run `brasa generate` to see them"));
-  }
-  if (!salida.tables) {
-    throw new ScaffoldError(t("este brasa-sql no describe las tablas: actualízalo", "this brasa-sql does not describe tables: update it"));
-  }
-  return {
+  const p = {
     rutaConfig,
     raiz,
     config,
     brasa,
-    salida,
-    dirConsultas,
+    dirMigraciones: resolve(raiz, config.migrations),
+    dirConsultas: resolve(raiz, config.queries),
     mysql: config.dialect === "mysql",
     out: resolve(raiz, config.out),
     pool: join(raiz, "src", "pool.ts"),
     ayuda: join(raiz, "src", "resources", "grid.ts"),
   };
+  p.salida = compilar(p);
+  if (!p.salida.tables) {
+    throw new ScaffoldError(t("este brasa-sql no describe las tablas: actualízalo", "this brasa-sql does not describe tables: update it"));
+  }
+  return p;
+}
+
+/**
+ * Compila el esquema con lo que hay en disco más `extra` (archivos que aún no
+ * se escribieron), para saber antes de escribir nada si brasa lo acepta.
+ */
+export function compilar(p, extra = { migraciones: [], consultas: [] }) {
+  const junto = (dir, nuevos) => {
+    const enDisco = leerSql(dir).filter((f) => !nuevos.some((n) => resolve(n.name) === resolve(f.name)));
+    return [...enDisco, ...nuevos].sort((a, b) => a.name.localeCompare(b.name));
+  };
+  const relativos = (lista) => lista.map((f) => ({ name: relative(process.cwd(), f.archivo), content: f.contenido }));
+  const salida = p.brasa.compile({
+    dialect: p.config.dialect,
+    migrate: p.config.migrate,
+    migrations: junto(p.dirMigraciones, relativos(extra.migraciones ?? [])),
+    queries: junto(p.dirConsultas, relativos(extra.consultas ?? [])),
+  });
+  if (salida.code === null) {
+    const errores = salida.diagnostics
+      .filter((d) => d.severity === "error")
+      .map((d) => `\n  ${d.file ? `${d.file}:${d.line}:${d.column}: ` : ""}${d.message}`)
+      .join("");
+    throw new ScaffoldError(t(`brasa no acepta el esquema o las consultas:${errores}`, `brasa rejects the schema or the queries:${errores}`));
+  }
+  return salida;
 }
 
 /**
@@ -145,7 +164,7 @@ async function proyecto(args) {
  * puede generar. Con `reutilizar`, una tabla que ya tiene sus cinco consultas
  * y su `resources/<tabla>.ts` los conserva y solo recibe rutas nuevas.
  */
-function planTabla(p, tabla, { prefijo, force, reutilizar }) {
+export function planTabla(p, tabla, { prefijo, force, reutilizar }) {
   const a = analizar(tabla, { mysql: p.mysql, tablas: p.salida.tables });
   const n = nombres(tabla);
   const carpeta = tabla.name.replace(/_/g, "-").toLowerCase();
@@ -235,43 +254,97 @@ function planTabla(p, tabla, { prefijo, force, reutilizar }) {
   return { tabla: tabla.name, base, archivos, contenidos, reusa, grilla: a.conGrilla };
 }
 
-/** Escribe los planes y lo común (el pool, el ayudante de la grilla); devuelve lo escrito. */
-function escribir(p, planes, extra = {}) {
-  const escritos = [];
-  const poner = (archivo, contenido) => {
-    mkdirSync(dirname(archivo), { recursive: true });
-    writeFileSync(archivo, contenido);
-    escritos.push(archivo);
+/**
+ * Los pasos de un plan, agrupados como los cuenta Rails: las consultas, el
+ * recurso y las rutas, cada uno bajo su `invoke`.
+ */
+export function pasosDePlan(plan, { grupo = (g) => g } = {}) {
+  const pasos = [];
+  const poner = (g, k) => {
+    if (plan.contenidos[k] !== undefined) pasos.push({ grupo: grupo(g), archivo: plan.archivos[k], contenido: plan.contenidos[k] });
   };
-  for (const plan of planes) {
-    for (const [k, contenido] of Object.entries(plan.contenidos)) poner(plan.archivos[k], contenido);
-  }
-  for (const [archivo, contenido] of Object.entries(extra)) poner(archivo, contenido);
-  if (!existsSync(p.ayuda)) poner(p.ayuda, ayudaRejilla());
-  if (!existsSync(p.pool)) poner(p.pool, piscina({ mysql: p.mysql, migrate: p.config.migrate, db: importar(p.pool, p.out) }));
-  return escritos;
+  poner("queries", "sql");
+  poner("resource", "recurso");
+  for (const k of ["index", "nuevo", "editar", "rejilla"]) poner("routes", k);
+  const rutasUrl = [plan.base, `${plan.base}/new`, `${plan.base}/:id`, ...(plan.grilla ? [`${plan.base}/grid`] : [])];
+  pasos.push({ grupo: grupo("routes"), ruta: rutasUrl.join("  ") });
+  return pasos;
 }
 
-/** El módulo de brasa con las consultas nuevas, y lo que falta en el proyecto. */
-function terminar(p, escritos, listo) {
-  const generado = spawnSync(process.execPath, [p.brasa.bin, "generate", "--config", p.rutaConfig], { cwd: p.raiz, stdio: "inherit" });
-  if (generado.status !== 0) {
-    throw new ScaffoldError(t("brasa no pudo generar el módulo con las consultas nuevas (arriba, el error)", "brasa could not generate the module with the new queries (the error is above)"));
+/** Lo común que falta: el pool y el ayudante de las grillas. */
+function pasosComunes(p) {
+  const pasos = [];
+  if (!existsSync(p.pool)) pasos.push({ grupo: "database", archivo: p.pool, contenido: piscina({ mysql: p.mysql, migrate: p.config.migrate, db: importar(p.pool, p.out) }) });
+  if (!existsSync(p.ayuda)) pasos.push({ grupo: "routes", archivo: p.ayuda, contenido: ayudaRejilla() });
+  return pasos;
+}
+
+const dentro = (dir, archivo) => !relative(dir, archivo).startsWith("..");
+
+/**
+ * Comprueba con brasa que las migraciones y consultas nuevas compilan, y solo
+ * entonces escribe los archivos, regenera el módulo y lo cuenta. Si algo
+ * falla antes de escribir, no queda nada a medias.
+ */
+export function aplicar(p, pasos) {
+  pasos = [...pasos, ...pasosComunes(p)];
+  const archivos = pasos.filter((x) => x.archivo);
+  const extra = {
+    migraciones: archivos.filter((x) => dentro(p.dirMigraciones, x.archivo)),
+    consultas: archivos.filter((x) => dentro(p.dirConsultas, x.archivo)),
+  };
+  compilar(p, extra);
+
+  const existian = new Set(archivos.filter((x) => existsSync(x.archivo)).map((x) => x.archivo));
+  for (const x of archivos) {
+    mkdirSync(dirname(x.archivo), { recursive: true });
+    writeFileSync(x.archivo, x.contenido);
   }
-  for (const f of escritos) console.log(`  ${relative(process.cwd(), f)}`);
+  const generado = spawnSync(process.execPath, [p.brasa.bin, "generate", "--config", p.rutaConfig], { cwd: p.raiz, encoding: "utf8" });
+  if (generado.status !== 0) {
+    process.stderr.write(generado.stderr ?? "");
+    throw new ScaffoldError(t("brasa no pudo generar el módulo (arriba, el error)", "brasa could not generate the module (the error is above)"));
+  }
+
+  // Agrupado en el orden en que aparece cada grupo; el módulo de brasa, tras las consultas.
+  const grupos = [];
+  for (const x of pasos) if (!grupos.includes(x.grupo)) grupos.push(x.grupo);
+  const tocaModulo = extra.migraciones.length + extra.consultas.length > 0;
+  let moduloContado = false;
+  for (const g of grupos) {
+    decir("invoke", g);
+    const delGrupo = pasos.filter((y) => y.grupo === g);
+    for (const x of delGrupo.filter((y) => y.archivo)) decir(existian.has(x.archivo) ? "force" : "create", relative(process.cwd(), x.archivo), 1);
+    for (const x of delGrupo.filter((y) => y.ruta)) decir("route", x.ruta, 1);
+    const tieneSql = pasos.some((y) => y.grupo === g && y.archivo && (dentro(p.dirMigraciones, y.archivo) || dentro(p.dirConsultas, y.archivo)));
+    if (tocaModulo && tieneSql && !moduloContado) {
+      decir("update", relative(process.cwd(), p.out), 1);
+      moduloContado = true;
+    }
+  }
+}
+
+/** Lo que falta en el proyecto para que lo generado funcione. */
+function avisos(p) {
   const paquete = existsSync(join(p.raiz, "package.json")) ? JSON.parse(readFileSync(join(p.raiz, "package.json"), "utf8")) : {};
   const deps = { ...paquete.dependencies, ...paquete.devDependencies };
   const faltan = (p.mysql ? ["mysql2"] : ["pg", "@types/pg"]).concat("@types/node").filter((d) => !deps[d]);
-  console.log("");
-  console.log(listo);
-  if (faltan.length) console.log(t(`Falta instalar: stil add ${faltan.join(" ")}`, `Still to install: npm i ${faltan.join(" ")}`));
+  const lineas = [];
+  if (faltan.length) lineas.push(t(`Falta instalar: stil add ${faltan.join(" ")}`, `Still to install: npm i ${faltan.join(" ")}`));
   if (!/mode:\s*["']server["']/.test(leer(join(p.raiz, "vite.config.ts")))) {
-    console.log(t('Las acciones necesitan servidor: ascua({ site: { mode: "server" } }) en vite.config.ts', 'Actions need a server: ascua({ site: { mode: "server" } }) in vite.config.ts'));
+    lineas.push(t('Las acciones necesitan servidor: ascua({ site: { mode: "server" } }) en vite.config.ts', 'Actions need a server: ascua({ site: { mode: "server" } }) in vite.config.ts'));
   }
+  if (lineas.length) console.log("");
+  for (const l of lineas) console.log(l);
+}
+
+/** El final común: lo que falta en el proyecto, si falta algo. */
+export function terminar(p) {
+  avisos(p);
 }
 
 /** `--admin`: todas las tablas bajo /admin, con su panel y su contraseña. */
-function admin(p, args) {
+export function admin(p, args) {
   const planes = [];
   const saltadas = [];
   const conservadas = [];
@@ -310,14 +383,18 @@ function admin(p, args) {
     if (args.force || !existsSync(archivo)) extra[archivo] = contenido;
   }
 
-  const escritos = escribir(p, planes, extra);
+  const pasos = planes.flatMap((plan) => pasosDePlan(plan, { grupo: () => `admin ${plan.base}` }));
+  for (const [archivo, contenido] of Object.entries(extra)) pasos.push({ grupo: "admin", archivo, contenido });
+  aplicar(p, pasos);
   const cuantas = incluidas.length === 1 ? t("1 tabla", "1 table") : t(`${incluidas.length} tablas`, `${incluidas.length} tables`);
-  terminar(p, escritos, t(`Listo: /admin con ${cuantas} (${planes.length} nuevas).`, `Done: /admin with ${cuantas} (${planes.length} new).`));
+  console.log("");
+  console.log(t(`/admin con ${cuantas} (${planes.length} nuevas).`, `/admin with ${cuantas} (${planes.length} new).`));
   for (const plan of planes.filter((x) => x.reusa)) {
     console.log(t(`  ${plan.tabla}: usa las consultas y el formulario que ya tenía`, `  ${plan.tabla}: uses the queries and form it already had`));
   }
   for (const x of saltadas) console.log(t(`  fuera: ${x.name}: ${x.reason}`, `  left out: ${x.name}: ${x.reason}`));
   console.log(t("Pide usuario y contraseña: define ADMIN_PASSWORD (y ADMIN_USER, «admin» por defecto). Sin ella, /admin es un 404.", "It asks for a user and password: set ADMIN_PASSWORD (and ADMIN_USER, \"admin\" by default). Without it, /admin is a 404."));
+  avisos(p);
   return 0;
 }
 
@@ -336,7 +413,8 @@ export async function main(argv = process.argv.slice(2)) {
     throw new ScaffoldError(t(`no hay una tabla \`${args.table}\` en las migraciones. Hay: ${hay.join(", ") || "ninguna"}`, `there is no \`${args.table}\` table in the migrations. There are: ${hay.join(", ") || "none"}`));
   }
   const plan = planTabla(p, tabla, { prefijo: "", force: args.force, reutilizar: false });
-  terminar(p, escribir(p, [plan]), t(`Listo: ${plan.base} en el sitio.`, `Done: ${plan.base} on the site.`));
+  aplicar(p, pasosDePlan(plan));
+  terminar(p);
   return 0;
 }
 

@@ -1,15 +1,100 @@
 # ascua-scaffold
 
-De una tabla a un recurso completo de [Ascua](https://ascua.gitweave.run):
-lista paginada, alta, edición y baja, con el formulario validado en el
-servidor. Un comando, como en Rails o Django, pero con SQL de verdad: lee el
-esquema de tus migraciones con [brasa](https://www.npmjs.com/package/brasa-sql).
+Los generadores de [Ascua](https://ascua.gitweave.run), como en Rails: una
+tabla nueva y su recurso completo —lista paginada, alta, edición y baja, con
+el formulario validado en el servidor— en un comando, con SQL de verdad
+debajo gracias a [brasa](https://www.npmjs.com/package/brasa-sql).
 
 ```sh
 stil add -D ascua-scaffold brasa-sql   # o npm i -D ascua-scaffold brasa-sql
 stil add pg                            # o mysql2, con "dialect": "mysql"
-stil exec ascua-scaffold products      # o npx ascua-scaffold products
+stil exec brasa init
 ```
+
+```text
+$ stil exec ascua g scaffold Post title:string! body:text published:boolean user:references
+      invoke  model
+      create    db/migrations/20261201154500_create_posts.sql
+      update    src/db.ts
+      invoke  queries
+      create    db/queries/posts.sql
+      invoke  resource
+      create    src/resources/posts.ts
+      invoke  routes
+      create    src/routes/posts/index.ts
+      create    src/routes/posts/new.ts
+      create    src/routes/posts/[id].ts
+      create    src/routes/posts/grid.ts
+      create    src/resources/grid.ts
+       route    /posts  /posts/new  /posts/:id  /posts/grid
+      invoke  database
+      create    src/pool.ts
+
+$ stil exec ascua db:migrate
+== 20261201154500 create_posts: migrating =====================================
+-- create_table(posts)
+-- add_index(posts, user_id)
+   -> 0.0211s
+== 20261201154500 create_posts: migrated (0.0211s) ============================
+```
+
+Con `DATABASE_URL` apuntando a la base (o en `.env`), `/posts` ya funciona.
+Antes de escribir nada, brasa compila la migración y las consultas nuevas: si
+algo no cuadra, el comando lo dice y no deja archivos a medias.
+
+## Los comandos
+
+```text
+ascua g scaffold <Modelo> campo:tipo...   la tabla nueva y su recurso
+ascua g scaffold <tabla>                  el recurso de una tabla que ya existe
+ascua g model <Modelo> campo:tipo...      solo la migración
+ascua g migration <nombre>                una migración vacía, con fecha
+ascua g admin                             todas las tablas bajo /admin
+ascua db:migrate                          aplica las migraciones pendientes
+```
+
+`Post` da la tabla `posts`; `BlogPost`, `blog_posts`. Las migraciones llevan
+la fecha en UTC (`20261201154500_create_posts.sql`) y se ordenan después de
+las numeradas (`0001_init.sql`).
+
+### Los campos
+
+| Tipo | Postgres | MySQL |
+|---|---|---|
+| `string` | `text` | `varchar(255)` |
+| `string{80}` | `varchar(80)` | `varchar(80)` |
+| `text` | `text` | `text` |
+| `integer`, `bigint` | `integer`, `bigint` | `int`, `bigint` |
+| `float` | `double precision` | `double` |
+| `decimal{10,2}` | `numeric(10, 2)` | `decimal(10, 2)` |
+| `boolean` | `boolean NOT NULL DEFAULT false` | igual |
+| `date`, `time` | `date`, `time` | `date`, `time` |
+| `datetime` | `timestamptz` | `datetime` |
+| `uuid` | `uuid` | `char(36)` |
+| `json` | `jsonb` | `json` |
+| `user:references` | `user_id`, con clave foránea a `users` | igual |
+
+- Sin tipo es `string`. Como en Rails, las columnas aceptan `NULL` salvo que
+  lleven `!`: `title:string!`.
+- `:uniq` la hace única y `:index` le pone un índice: `sku:string!:uniq`.
+- Una referencia es obligatoria, lleva índice y toma el tipo de la clave a la
+  que apunta. La tabla tiene que existir antes.
+- Cada tabla lleva `id`, `created_at` y `updated_at`; la consulta de editar
+  pone `updated_at` (en MySQL lo hace `ON UPDATE`).
+- Las llaves de `decimal{10,2}` van entre comillas en zsh y bash:
+  `'price:decimal{10,2}'`.
+
+### db:migrate
+
+Usa el mismo `migrate()` que genera brasa y que `src/pool.ts` corre al
+arrancar: la misma tabla `brasa_migrations`, los mismos hashes. Lo que agrega
+es correrlo a mano y contar qué hizo. Necesita Node 22.6 o más nuevo y toma la
+conexión de `DATABASE_URL`, o de `.env`.
+
+## Desde una tabla que ya existe
+
+`ascua g scaffold products` (o `ascua-scaffold products`, el nombre de
+antes) parte de una tabla escrita a mano en las migraciones.
 
 Con esta migración:
 
@@ -140,6 +225,7 @@ con las tablas.
 ## Opciones
 
 ```text
+ascua <comando> [--config brasa.json] [--force]
 ascua-scaffold <tabla> [--config brasa.json] [--force]
 ascua-scaffold --admin [--config brasa.json] [--force]
 ```
