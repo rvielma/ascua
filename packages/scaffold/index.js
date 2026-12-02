@@ -266,16 +266,17 @@ export function pasosDePlan(plan, { grupo = (g) => g } = {}) {
   poner("queries", "sql");
   poner("resource", "recurso");
   for (const k of ["index", "nuevo", "editar", "rejilla"]) poner("routes", k);
+  if (plan.contenidos.rejilla !== undefined) pasos.at(-1).grilla = true;
   const rutasUrl = [plan.base, `${plan.base}/new`, `${plan.base}/:id`, ...(plan.grilla ? [`${plan.base}/grid`] : [])];
   pasos.push({ grupo: grupo("routes"), ruta: rutasUrl.join("  ") });
   return pasos;
 }
 
 /** Lo común que falta: el pool y el ayudante de las grillas. */
-function pasosComunes(p) {
+function pasosComunes(p, previos) {
   const pasos = [];
   if (!existsSync(p.pool)) pasos.push({ grupo: "database", archivo: p.pool, contenido: piscina({ mysql: p.mysql, migrate: p.config.migrate, db: importar(p.pool, p.out) }) });
-  if (!existsSync(p.ayuda)) pasos.push({ grupo: "routes", archivo: p.ayuda, contenido: ayudaRejilla() });
+  if (!existsSync(p.ayuda) && previos.some((x) => x.grilla)) pasos.push({ grupo: "grid", archivo: p.ayuda, contenido: ayudaRejilla() });
   return pasos;
 }
 
@@ -287,7 +288,7 @@ const dentro = (dir, archivo) => !relative(dir, archivo).startsWith("..");
  * falla antes de escribir, no queda nada a medias.
  */
 export function aplicar(p, pasos) {
-  pasos = [...pasos, ...pasosComunes(p)];
+  pasos = [...pasos, ...pasosComunes(p, pasos)];
   const archivos = pasos.filter((x) => x.archivo);
   const extra = {
     migraciones: archivos.filter((x) => dentro(p.dirMigraciones, x.archivo)),
@@ -314,7 +315,7 @@ export function aplicar(p, pasos) {
   for (const g of grupos) {
     decir("invoke", g);
     const delGrupo = pasos.filter((y) => y.grupo === g);
-    for (const x of delGrupo.filter((y) => y.archivo)) decir(existian.has(x.archivo) ? "force" : "create", relative(process.cwd(), x.archivo), 1);
+    for (const x of delGrupo.filter((y) => y.archivo && !y.oculto)) decir(existian.has(x.archivo) ? "force" : "create", relative(process.cwd(), x.archivo), 1);
     for (const x of delGrupo.filter((y) => y.ruta)) decir("route", x.ruta, 1);
     const tieneSql = pasos.some((y) => y.grupo === g && y.archivo && (dentro(p.dirMigraciones, y.archivo) || dentro(p.dirConsultas, y.archivo)));
     if (tocaModulo && tieneSql && !moduloContado) {
@@ -399,7 +400,7 @@ export function admin(p, args) {
 }
 
 /** Lo que es del comando `ascua`: así `stil dlx ascua-scaffold new blog` también sirve. */
-const DE_ASCUA = new Set(["new", "g", "generate", "db:migrate"]);
+const DE_ASCUA = new Set(["new", "g", "generate", "db:migrate", "routes", "server", "s"]);
 
 export async function main(argv = process.argv.slice(2)) {
   if (DE_ASCUA.has(argv[0])) return (await import("./cli.js")).main(argv);

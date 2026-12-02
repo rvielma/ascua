@@ -73,6 +73,36 @@ script en línea, cabeceras seguras, cookies `HttpOnly` y firmadas con
 `site: { security }` lo ajusta. Guía en
 [ascua.gitweave.run/docs/sitios](https://ascua.gitweave.run/docs/sitios/).
 
+## Proyectos MVC
+
+Con un `config/routes.ts`, las URLs van a acciones de controladores en
+`app/controllers/`, como en Rails, junto a las rutas de `src/routes/`:
+
+```ts
+// config/routes.ts
+import { routes } from "vite-plugin-ascua/site";
+
+export default routes((r) => {
+  r.root("pages#home");
+  r.resources("posts"); // index, new/create, show/destroy, edit/update
+});
+```
+
+```ts
+// app/controllers/pages_controller.ts
+import { controller } from "vite-plugin-ascua/site";
+
+export default controller({
+  home: { title: "Home", load: async () => ({}), view: () => view`<h1>Home</h1>` },
+});
+```
+
+Cada acción que lee es `{ title, load, view }`; cada una que recibe un
+formulario, una función como las de `actions`. El layout de todas es
+`app/views/layouts/application.ts` si no hay `src/routes/_layout.ts`. El
+comando `ascua` de [ascua-scaffold](https://www.npmjs.com/package/ascua-scaffold)
+crea el proyecto y genera controladores, modelos y vistas.
+
 ## Licencia
 
 MIT OR Apache-2.0

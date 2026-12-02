@@ -60,7 +60,7 @@ const COMUN = fileURLToPath(new URL("./sitio-comun.js", import.meta.url));
  * encima, del de fuera al de dentro. Y sus `middlewares`, igual, con los
  * `_middleware.ts`.
  */
-export function descubrir(dir) {
+export function descubrir(dir, { extra = [], marcoRaiz = null } = {}) {
   const rutas = [];
   /** Carpeta relativa → su `_layout`. */
   const marcosPorCarpeta = new Map();
@@ -124,6 +124,10 @@ export function descubrir(dir) {
     }
   };
   if (existsSync(dir)) recorrer(dir);
+  // Las de config/routes.ts cuelgan de la raíz: su marco y su middleware son
+  // los de la raíz. Sin `_layout.ts` en la raíz, el de app/views/layouts.
+  rutas.push(...extra);
+  if (!marcosPorCarpeta.has("") && marcoRaiz && existsSync(marcoRaiz)) marcosPorCarpeta.set("", marcoRaiz);
 
   for (const ruta of rutas) {
     const partes = ruta.carpeta ? ruta.carpeta.split(sep) : [];
@@ -158,6 +162,85 @@ export function descubrir(dir) {
     r.segmentos.reduce((total, s) => total + (s.startsWith("*") ? 100 : s.startsWith(":") ? 1 : 0), 0);
   rutas.sort((a, b) => peso(a) - peso(b));
   return { rutas, marco: marcosPorCarpeta.get("") ?? null };
+}
+
+const MVC = "virtual:ascua-mvc/";
+
+/** `config/routes.ts` o `.js`, si existe. */
+export function archivoDeRutas(root) {
+  return ["config/routes.ts", "config/routes.js"].map((f) => resolve(root, f)).find((f) => existsSync(f)) ?? null;
+}
+
+/** El archivo de un controlador: `posts` → `app/controllers/posts_controller.ts`. */
+function archivoControlador(root, nombre) {
+  const base = resolve(root, "app", "controllers", `${nombre}_controller`);
+  // Uno que no existe no tumba la tabla: falla su ruta, como en Rails.
+  return [".ts", ".js"].map((e) => base + e).find((f) => existsSync(f)) ?? `${base}.ts`;
+}
+
+/**
+ * La lista plana de `routes()` a rutas de la tabla: una por URL, con la acción
+ * que lee y las que reciben formularios. Cada una es un módulo virtual que
+ * presenta la acción del controlador como una ruta de `src/routes`.
+ */
+export function rutasDeLista(lista, root) {
+  const porCamino = new Map();
+  for (const e of lista) {
+    const g = porCamino.get(e.path) ?? { path: e.path, get: null, posts: {} };
+    if (e.verb === "GET") g.get = { controller: e.controller, action: e.action };
+    else g.posts[e.name ?? "default"] = { controller: e.controller, action: e.action };
+    porCamino.set(e.path, g);
+  }
+  return [...porCamino.values()].map((g) => {
+    const controladores = [...new Set([g.get, ...Object.values(g.posts)].filter(Boolean).map((x) => x.controller))];
+    const archivos = Object.fromEntries(controladores.map((c) => [c, archivoControlador(root, c)]));
+    const spec = { get: g.get, posts: g.posts, archivos };
+    return {
+      modulo: MVC + encodeURIComponent(JSON.stringify(spec)),
+      segmentos: g.path.split("/").filter(Boolean),
+      es404: false,
+      archivo: false,
+      carpeta: "",
+      con: [],
+      sin: [],
+      mvc: g.get ? `${g.get.controller}#${g.get.action}` : Object.values(g.posts).map((x) => `${x.controller}#${x.action}`).join(", "),
+    };
+  });
+}
+
+/** El módulo virtual de una URL de config/routes.ts. */
+function codigoMvc(id, root) {
+  const spec = JSON.parse(decodeURIComponent(id.slice(MVC.length)));
+  const nombres = Object.keys(spec.archivos);
+  const falta = nombres.find((c) => !existsSync(spec.archivos[c]));
+  if (falta) {
+    return `throw new Error(${JSON.stringify(`config/routes.ts points to ${relative(root, spec.archivos[falta])}, which does not exist: ascua g controller ${falta}`)});`;
+  }
+  const lineas = nombres.map((c, i) => `import c${i} from ${JSON.stringify(spec.archivos[c])};`);
+  const var_ = (c) => `c${nombres.indexOf(c)}`;
+  const donde = (c) => JSON.stringify(relative(root, spec.archivos[c]));
+  lineas.push(`function pedir(C, accion, archivo) {
+  const a = C?.[accion];
+  if (a === undefined) throw new Error(archivo + ": no action '" + accion + "' (config/routes.ts points to it)");
+  return a;
+}`);
+  if (spec.get) {
+    const { controller: c, action: a } = spec.get;
+    lineas.push(`const crudo = pedir(${var_(c)}, ${JSON.stringify(a)}, ${donde(c)});
+const pagina = typeof crudo === "function" ? { view: crudo } : crudo;
+export const title = pagina.title;
+export const description = pagina.description;
+export const head = pagina.head;
+export const load = typeof pagina.load === "function" ? (params, contexto) => pagina.load(params, contexto) : undefined;
+export default pagina.view;`);
+  }
+  const posts = Object.entries(spec.posts);
+  if (posts.length) {
+    lineas.push(`export const actions = {
+${posts.map(([nombre, x]) => `  ${JSON.stringify(nombre)}: pedir(${var_(x.controller)}, ${JSON.stringify(x.action)}, ${donde(x.controller)}),`).join("\n")}
+};`);
+  }
+  return lineas.join("\n");
 }
 
 /** Los componentes de los marcos de una ruta, cargados con `cargar`. */
@@ -264,8 +347,7 @@ partials({ hydrate: hidratar });
  * `workerd` y Cloudflare Workers, Deno, Bun, Node. El sitio construido llega
  * con `define` en `__ASCUA_SITE__`.
  */
-function codigoManejador(dirRutas, dirIslas, root) {
-  const { rutas } = descubrir(dirRutas);
+function codigoManejador(rutas, dirIslas, root) {
   const marcos = [...new Set(rutas.flatMap((r) => r.marcos))];
   const middlewares = [...new Set(rutas.flatMap((r) => r.middlewares))];
   const islas = archivosDeIslas(dirIslas);
@@ -548,6 +630,28 @@ export function sitio(opciones) {
 
   const raiz = () => config.root;
   const dirRutas = () => resolve(raiz(), ajustes.routes);
+
+  /** Lo de config/routes.ts, evaluado una vez por versión del archivo. */
+  let cacheMvc = { clave: null, rutas: [] };
+  async function rutasMvc() {
+    const archivo = archivoDeRutas(raiz());
+    if (!archivo) return [];
+    const clave = `${archivo}:${statSync(archivo).mtimeMs}`;
+    if (cacheMvc.clave !== clave) {
+      const { runnerImport } = await import("vite");
+      const { module } = await runnerImport(archivo, { root: raiz(), configFile: false, logLevel: "error" });
+      const lista = module.default;
+      if (!Array.isArray(lista)) {
+        throw new Error(`${relative(raiz(), archivo)}: export default routes((r) => { r.resources("posts"); })`);
+      }
+      cacheMvc = { clave, rutas: lista };
+    }
+    // Los controladores se buscan cada vez: uno nuevo no cambia config/routes.ts.
+    return rutasDeLista(cacheMvc.rutas, raiz());
+  }
+  /** Las de src/routes y las de config/routes.ts, en una tabla. */
+  const todas = async () =>
+    descubrir(dirRutas(), { extra: await rutasMvc(), marcoRaiz: resolve(raiz(), "app", "views", "layouts", "application.ts") });
   const dirIslas = () => resolve(raiz(), ajustes.islands);
   const archivoEsqueleto = (root) => resolve(root, ajustes.shell);
   const leerEsqueleto = () => {
@@ -583,7 +687,7 @@ export function sitio(opciones) {
     const resultado = await responder({
       peticion,
       camino,
-      rutas: descubrir(dirRutas()).rutas,
+      rutas: (await todas()).rutas,
       cargar: async (ruta) => ({
         modulo: await cargar(ruta.modulo),
         marcos: await marcosDe(ruta, cargar),
@@ -651,12 +755,14 @@ export function sitio(opciones) {
     },
 
     resolveId(id) {
+      if (id.startsWith(MVC)) return `\0${id}`;
       return id === CLIENTE || id === SERVIDOR || id === VACIO ? `\0${id}` : null;
     },
 
-    load(id) {
+    async load(id) {
       if (id === `\0${CLIENTE}`) return codigoCliente(ajustes.islands.replace(/^\/+|\/+$/g, ""), ajustes.partials);
-      if (id === `\0${SERVIDOR}`) return codigoManejador(dirRutas(), dirIslas(), raiz());
+      if (id === `\0${SERVIDOR}`) return codigoManejador((await todas()).rutas, dirIslas(), raiz());
+      if (id.startsWith(`\0${MVC}`)) return codigoMvc(id.slice(1), raiz());
       if (id === `\0${VACIO}`) return "export {};";
       return null;
     },
@@ -769,7 +875,7 @@ export function sitio(opciones) {
       let paginas = 0;
       let archivos = 0;
       try {
-        const { rutas } = descubrir(rutasDir);
+        const { rutas } = await todas();
         if (rutas.length === 0) logger.warn(paraDesarrollo().sinRutas(ajustes.routes));
         const ascua = await ascuaDe(vite);
         const mapa = await mapaDeIslas(dirIslas(), root, (archivo) => vite.ssrLoadModule(archivo));
@@ -832,7 +938,11 @@ export function sitio(opciones) {
       // servidor y no hay HMR que lo reemplace.
       servidor.watcher.on("change", (archivo) => {
         const grafo = servidor.environments?.ssr?.moduleGraph ?? servidor.moduleGraph;
-        const usado = grafo.getModulesByFile?.(archivo)?.size || archivo.startsWith(dirRutas());
+        const usado =
+          grafo.getModulesByFile?.(archivo)?.size ||
+          archivo.startsWith(dirRutas()) ||
+          archivo.startsWith(resolve(raiz(), "app") + sep) ||
+          archivo.startsWith(resolve(raiz(), "config") + sep);
         if (usado) servidor.ws.send({ type: "full-reload" });
       });
 
@@ -844,7 +954,7 @@ export function sitio(opciones) {
         const camino = sinBase(new URL(url, "http://x").pathname);
         if (camino.startsWith("/@")) return seguir();
         try {
-          const encontrada = buscar(descubrir(dirRutas()).rutas, camino);
+          const encontrada = buscar((await todas()).rutas, camino);
           if (!encontrada || (encontrada.estado === 404) !== soloNoEncontradas) return seguir();
           if (!(await servirRuta(servidor, peticion, respuesta))) seguir();
         } catch (error) {

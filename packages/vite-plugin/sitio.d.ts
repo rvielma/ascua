@@ -181,3 +181,41 @@ export function fields<F extends Shape>(
 ): StandardSchema<
   Flat<{ [K in Exclude<keyof F, Optional<F>>]: Infer<F[K]> } & { [K in Optional<F>]?: Infer<F[K]> }>
 >;
+
+/** Una acción que lee: lo que en una ruta de `src/routes` son `title`, `load` y `default`. */
+export interface Page<D = any, P = Record<string, string>> {
+  title?: string | ((props: P & { data: D }) => string);
+  description?: string | ((props: P & { data: D }) => string);
+  load?: (params: P, context: LoadContext) => D | Promise<D>;
+  view: (props: P & { data: D; form?: any }) => unknown;
+}
+
+/** Las acciones de un controlador de `app/controllers`. */
+export type Controller = Record<string, Page<any, any> | ((context: ActionContext<any>) => unknown)>;
+
+/** Comprueba la forma de un controlador; devuelve lo mismo. */
+export function controller<C extends Controller>(actions: C): C;
+
+/** Lo que `config/routes.ts` puede declarar. */
+export interface Router {
+  /** `GET /` → `controller#action`. */
+  root(to: string): void;
+  get(path: string, to: string): void;
+  /** Un formulario a `path`; `as` es el nombre de la acción (`?/as`). */
+  post(path: string, to: string, options?: { as?: string }): void;
+  /** Las siete de Rails: index, new, create, show, destroy, edit, update. `grid` agrega /grid. */
+  resources(name: string, options?: { only?: string[]; except?: string[]; controller?: string; grid?: boolean }): void;
+  /** `/admin/...` con controladores en `app/controllers/admin/`. */
+  namespace(name: string, routes: (r: Router) => void): void;
+}
+
+export interface RouteEntry {
+  verb: "GET" | "POST";
+  path: string;
+  controller: string;
+  action: string;
+  name?: string;
+}
+
+/** `config/routes.ts`: `export default routes((r) => { r.resources("posts"); })`. */
+export function routes(define: (r: Router) => void): RouteEntry[];

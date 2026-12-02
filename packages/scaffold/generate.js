@@ -48,7 +48,7 @@ export function singular(n) {
 }
 
 /** `published_at` → `Published at`. */
-function etiqueta(n) {
+export function etiqueta(n) {
   const p = palabras(n).join(" ");
   return p[0].toUpperCase() + p.slice(1);
 }
@@ -61,8 +61,8 @@ function sqlNombre(n, mysql) {
 }
 
 const esIdentificador = (n) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(n);
-const propiedad = (n) => (esIdentificador(n) ? n : JSON.stringify(n));
-const acceso = (n) => (esIdentificador(n) ? `.${n}` : `[${JSON.stringify(n)}]`);
+export const propiedad = (n) => (esIdentificador(n) ? n : JSON.stringify(n));
+export const acceso = (n) => (esIdentificador(n) ? `.${n}` : `[${JSON.stringify(n)}]`);
 
 /** Error con un mensaje para quien usa la CLI, no una traza. */
 export class ScaffoldError extends Error {}
@@ -151,7 +151,7 @@ function etiquetaDe(tabla, valor) {
 }
 
 /** La relación de una columna, si apunta a otra tabla. */
-const relacionDe = (a, c) => a.relaciones.find((r) => r.columna === c);
+export const relacionDe = (a, c) => a.relaciones.find((r) => r.columna === c);
 
 /** El nombre de la consulta con las opciones de una columna: ProductCategoryIdOptions. */
 export const consultaOpciones = (n, r) => `${n.uno}${pascal(r.columna.name)}Options`;

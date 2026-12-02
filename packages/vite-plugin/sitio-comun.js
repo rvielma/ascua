@@ -913,3 +913,78 @@ export function escribir(salida, { status, headers, body }, metodo = "GET") {
   for (const [nombre, valor] of Object.entries(headers)) salida.setHeader(nombre, valor);
   salida.end(metodo === "HEAD" ? undefined : body);
 }
+
+/**
+ * `config/routes.ts`, como el de Rails: qué URL va a qué acción de qué
+ * controlador. Devuelve la lista plana que lee el plugin; cada controlador es
+ * `app/controllers/<nombre>_controller.ts`.
+ *
+ * `resources("posts")` da las siete de Rails, con la forma de los formularios
+ * de Ascua (las acciones son POST a la misma página):
+ *
+ *   GET  /posts            index
+ *   GET  /posts/new        new      POST /posts/new        create
+ *   GET  /posts/:id        show     POST /posts/:id?/destroy destroy
+ *   GET  /posts/:id/edit   edit     POST /posts/:id/edit   update
+ *
+ * @param {(r: object) => void} definir
+ */
+export function routes(definir) {
+  const lista = [];
+  const destino = (to) => {
+    const m = /^([a-z0-9_/-]+)#([A-Za-z_$][\w$]*)$/i.exec(String(to));
+    if (!m) throw new Error(`config/routes: "${to}" must be "controller#action"`);
+    return { controller: m[1], action: m[2] };
+  };
+  const unir = (prefijo, camino) => `/${[prefijo, camino].join("/").split("/").filter(Boolean).join("/")}`;
+  const hacer = (prefijo, espacio) => {
+    const nombre = (c) => (espacio ? `${espacio}/${c}` : c);
+    const r = {
+      root(to) {
+        const d = destino(to);
+        lista.push({ verb: "GET", path: unir(prefijo, "/"), action: d.action, controller: nombre(d.controller) });
+      },
+      get(camino, to) {
+        const d = destino(to);
+        lista.push({ verb: "GET", path: unir(prefijo, camino), action: d.action, controller: nombre(d.controller) });
+      },
+      post(camino, to, { as = "default" } = {}) {
+        const d = destino(to);
+        lista.push({ verb: "POST", path: unir(prefijo, camino), action: d.action, controller: nombre(d.controller), name: as });
+      },
+      resources(recurso, { only, except, controller, grid = false } = {}) {
+        const c = nombre(controller ?? recurso);
+        const base = unir(prefijo, recurso);
+        const siete = [
+          ["GET", base, "index"],
+          ["GET", `${base}/new`, "new"],
+          ["POST", `${base}/new`, "create", "default"],
+          ["GET", `${base}/:id`, "show"],
+          ["POST", `${base}/:id`, "destroy", "destroy"],
+          ["GET", `${base}/:id/edit`, "edit"],
+          ["POST", `${base}/:id/edit`, "update", "default"],
+        ];
+        if (grid) siete.push(["GET", `${base}/grid`, "grid"], ["POST", `${base}/grid`, "saveGrid", "default"]);
+        const pasa = (a) => (!only || only.includes(a)) && !(except ?? []).includes(a);
+        for (const [verb, path, action, name] of siete) {
+          if (pasa(action)) lista.push({ verb, path, controller: c, action, ...(name ? { name } : {}) });
+        }
+      },
+      namespace(espacioNuevo, dentro) {
+        dentro(hacer(unir(prefijo, espacioNuevo), espacio ? `${espacio}/${espacioNuevo}` : espacioNuevo));
+      },
+    };
+    return r;
+  };
+  definir(hacer("", ""));
+  return lista;
+}
+
+/**
+ * Un controlador: las acciones que leen —`{ title, load, view }`— y las que
+ * reciben un formulario, que son funciones como las de `actions`. Devuelve lo
+ * mismo; está para que TypeScript compruebe la forma.
+ */
+export function controller(acciones) {
+  return acciones;
+}

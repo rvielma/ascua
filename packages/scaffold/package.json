@@ -1,7 +1,7 @@
 {
   "name": "ascua-scaffold",
-  "version": "0.7.0",
-  "description": "Generadores para Ascua, como en Rails: ascua g scaffold Post title:string crea la migración, las consultas, el formulario validado y las rutas; ascua db:migrate la aplica.",
+  "version": "0.8.0",
+  "description": "El comando ascua, como Rails: ascua new crea un proyecto con config/routes.ts, controladores, modelos y vistas; ascua g scaffold, controller, model, migration e island generan cada pieza; ascua db:migrate aplica las migraciones.",
   "keywords": [
     "ascua",
     "scaffold",
@@ -22,6 +22,8 @@
     "index.js",
     "generate.js",
     "migration.js",
+    "generators.js",
+    "mvc.js",
     "new.js",
     "versions.json",
     "migrate-runner.js",

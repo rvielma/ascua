@@ -21,18 +21,22 @@ con `DATABASE_URL`, fuera del control de versiones. En un sitio que ya existe:
 $ stil exec ascua g scaffold Post title:string! body:text published:boolean user:references
       invoke  model
       create    db/migrations/20261201154500_create_posts.sql
-      update    src/db.ts
-      invoke  queries
       create    db/queries/posts.sql
-      invoke  resource
-      create    src/resources/posts.ts
-      invoke  routes
-      create    src/routes/posts/index.ts
-      create    src/routes/posts/new.ts
-      create    src/routes/posts/[id].ts
+      create    app/models/post.ts
+      update    src/db.ts
+      invoke  resource_route
+       route    r.resources("posts");
+      invoke  scaffold_controller
+      create    app/controllers/posts_controller.ts
+      invoke  views
+      create    app/views/posts/index.ts
+      create    app/views/posts/show.ts
+      create    app/views/posts/new.ts
+      create    app/views/posts/edit.ts
+      create    app/views/posts/_form.ts
+      invoke  grid
       create    src/routes/posts/grid.ts
       create    src/resources/grid.ts
-       route    /posts  /posts/new  /posts/:id  /posts/grid
       invoke  database
       create    src/pool.ts
 
@@ -45,14 +49,23 @@ $ stil exec ascua db:migrate
 ```
 
 Con `DATABASE_URL` apuntando a la base (o en `.env`, que `src/pool.ts` lee en
-desarrollo), `/posts` ya funciona.
+desarrollo), `/posts` ya funciona. En un proyecto de `ascua new` sale como en
+Rails —modelo, `config/routes.ts`, controlador y vistas—; en un sitio sin
+`config/routes.ts`, las mismas páginas van a `src/routes/posts/`.
 Antes de escribir nada, brasa compila la migración y las consultas nuevas: si
 algo no cuadra, el comando lo dice y no deja archivos a medias.
 
 ## Los comandos
 
 ```text
-ascua new <nombre> [-d postgres|mysql]    un sitio nuevo con su base
+ascua new <nombre> [-d postgres|mysql]    un proyecto MVC con su base (--skip-database)
+ascua server                              el servidor de desarrollo, como rails server
+ascua routes                              cada URL con su controlador#acción
+ascua g controller <Nombre> [acción...]   un controlador, sus vistas y sus rutas
+ascua g island <Nombre> [prop:tipo...]    un componente interactivo
+ascua g component <Nombre> [prop:tipo...] un componente de servidor
+ascua g layout|middleware [carpeta]       el marco o el middleware de una carpeta
+ascua g page <ruta>                       una página suelta en src/routes
 ascua g scaffold <Modelo> campo:tipo...   la tabla nueva y su recurso
 ascua g scaffold <tabla>                  el recurso de una tabla que ya existe
 ascua g model <Modelo> campo:tipo...      solo la migración
